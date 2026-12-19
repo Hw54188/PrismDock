@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# build.py verifies the byte hashes of both upstream files.
+native/baseline-20261218-194705/windows-11-taskbar-styler.wh.cpp -text
+native/start/styler-1.8.cpp -text
+native/prism-dock.wh.cpp -text

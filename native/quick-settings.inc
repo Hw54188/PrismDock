@@ -1,0 +1,378 @@
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+
+void InitializeForCurrentThread();
+void InitializeSettingsAndTap();
+
+namespace quickSettings {
+
+constexpr wchar_t anchorProperty[] = L"PrismDock.QuickSettings.Anchor.v1";
+constexpr wchar_t windowClass[] = L"ControlCenterWindow";
+bool shellHost = false;
+std::atomic<bool> enabled{false};
+std::atomic<bool> anchored{false};
+
+bool Enabled() noexcept {
+    return enabled.load(std::memory_order_relaxed);
+}
+
+bool Positioned() noexcept {
+    return Enabled() && anchored.load(std::memory_order_relaxed);
+}
+
+void LoadSettings() noexcept {
+    enabled = Wh_GetIntSetting(L"QuickSettings") != 0 &&
+              Wh_GetIntSetting(L"MeasureOnly") == 0;
+    anchored = Wh_GetIntSetting(L"Dock") != 0;
+}
+
+bool HasClass(HWND window, PCWSTR expected) noexcept {
+    wchar_t name[64];
+    return GetClassNameW(window, name, ARRAYSIZE(name)) &&
+           wcscmp(name, expected) == 0;
+}
+
+bool IsPanel(HWND window) noexcept {
+    DWORD pid = 0;
+    return GetWindowThreadProcessId(window, &pid) &&
+           pid == GetCurrentProcessId() && HasClass(window, windowClass);
+}
+
+// Keep the anchor in taskbar client pixels so it stays valid during auto-hide
+// animations. Explorer publishes it on its own window, per monitor.
+UINT AnchorChangedMessage() noexcept {
+    static const UINT message =
+        RegisterWindowMessageW(L"PrismDock.QuickSettings.AnchorChanged.v1");
+    return message;
+}
+
+void ClearAnchor(HWND taskbar) noexcept {
+    if (RemovePropW(taskbar, anchorProperty)) {
+        PostMessageW(HWND_BROADCAST, AnchorChangedMessage(), 0, 0);
+        if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
+            Wh_SetStringValue(L"QuickSettingsAnchor", L"Removed");
+        }
+    }
+}
+
+void PublishAnchor(HWND taskbar, POINT clientPoint) noexcept {
+    if (clientPoint.x < 0 || clientPoint.y < 0 ||
+        clientPoint.x > UINT16_MAX || clientPoint.y > UINT16_MAX) {
+        ClearAnchor(taskbar);
+        return;
+    }
+    ULONG_PTR packed = 1 + static_cast<ULONG_PTR>(
+        static_cast<DWORD>(MAKELONG(clientPoint.x, clientPoint.y)));
+    auto value = reinterpret_cast<HANDLE>(packed);
+    if (GetPropW(taskbar, anchorProperty) != value) {
+        if (!SetPropW(taskbar, anchorProperty, value)) {
+            return;
+        }
+        PostMessageW(HWND_BROADCAST, AnchorChangedMessage(), 0, 0);
+        if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
+            wchar_t detail[64];
+            swprintf_s(detail, L"Client=%ld,%ld", clientPoint.x, clientPoint.y);
+            Wh_SetStringValue(L"QuickSettingsAnchor", detail);
+        }
+    }
+}
+
+struct Anchor {
+    HMONITOR monitor;
+    MONITORINFO info;
+    POINT point{};
+    bool found = false;
+};
+
+BOOL CALLBACK FindAnchor(HWND taskbar, LPARAM parameter) noexcept {
+    auto& anchor = *reinterpret_cast<Anchor*>(parameter);
+    if ((!HasClass(taskbar, L"Shell_TrayWnd") &&
+         !HasClass(taskbar, L"Shell_SecondaryTrayWnd")) ||
+        MonitorFromWindow(taskbar, MONITOR_DEFAULTTONEAREST) != anchor.monitor) {
+        return TRUE;
+    }
+
+    auto value = reinterpret_cast<ULONG_PTR>(GetPropW(taskbar, anchorProperty));
+    RECT bounds{};
+    if (!value || !GetWindowRect(taskbar, &bounds)) {
+        return TRUE;
+    }
+    const LONG height = bounds.bottom - bounds.top;
+    const RECT& monitor = anchor.info.rcMonitor;
+    if (height <= 0 || bounds.right - bounds.left <= height ||
+        bounds.bottom < monitor.bottom - height / 2) {
+        return TRUE;
+    }
+
+    POINT point{LOWORD(value - 1), HIWORD(value - 1)};
+    if (!ClientToScreen(taskbar, &point) ||
+        point.x < monitor.left || point.x >= monitor.right) {
+        return TRUE;
+    }
+    point.y -= std::max(0L, bounds.bottom - monitor.bottom);
+    anchor.point = point;
+    anchor.found = true;
+    return FALSE;
+}
+
+struct PanelPosition {
+    LONG nativeX = 0;
+    bool moved = false;
+    bool positioning = false;
+};
+thread_local std::unordered_map<HWND, PanelPosition> panels;
+decltype(&SetWindowPos) setWindowPosOriginal = nullptr;
+
+void RecordPositionStatus(PCWSTR status) noexcept {
+    if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
+        Wh_SetStringValue(L"QuickSettingsPositionStatus", status);
+    }
+}
+
+bool AdjustPosition(HWND window, WINDOWPOS& pos, PanelPosition& state) noexcept {
+    if (!Positioned()) {
+        return false;
+    }
+    if ((pos.flags & SWP_HIDEWINDOW) ||
+        ((pos.flags & (SWP_NOMOVE | SWP_NOSIZE)) ==
+             (SWP_NOMOVE | SWP_NOSIZE) && !(pos.flags & SWP_SHOWWINDOW))) {
+        return false;
+    }
+    RECT current{};
+    if (!GetWindowRect(window, &current)) {
+        return false;
+    }
+    const POINT requested = (pos.flags & SWP_NOMOVE)
+        ? POINT{state.moved ? state.nativeX : current.left, current.top}
+        : POINT{pos.x, pos.y};
+    const int width = (pos.flags & SWP_NOSIZE)
+        ? current.right - current.left : pos.cx;
+    const int height = (pos.flags & SWP_NOSIZE)
+        ? current.bottom - current.top : pos.cy;
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+
+    const RECT native{requested.x, requested.y, requested.x + width,
+                      requested.y + height};
+    Anchor anchor{MonitorFromRect(&native, MONITOR_DEFAULTTONULL),
+                  {sizeof(MONITORINFO)}};
+    if (!anchor.monitor || !GetMonitorInfoW(anchor.monitor, &anchor.info)) {
+        RecordPositionStatus(L"No monitor for native bounds");
+        return false;
+    }
+    EnumWindows(FindAnchor, reinterpret_cast<LPARAM>(&anchor));
+    if (!anchor.found) {
+        RecordPositionStatus(L"No taskbar anchor on panel monitor");
+        return false;
+    }
+
+    const int gap = MulDiv(8, GetDpiForWindow(window), 96);
+    const RECT& work = anchor.info.rcWork;
+    const LONG left = work.left + gap;
+    const LONG right = work.right - width - gap;
+    if (left > right) {
+        RecordPositionStatus(L"Panel wider than monitor work area");
+        return false;
+    }
+
+    state.nativeX = requested.x;
+    state.moved = true;
+    pos.x = std::clamp(anchor.point.x - width / 2, left, right);
+    // The native host is nearly monitor-height. Its XAML panel is bottom
+    // aligned inside it. Keep the shell's vertical placement and animation.
+    pos.y = requested.y;
+    pos.flags &= ~SWP_NOMOVE;
+
+    if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
+        wchar_t detail[192];
+        swprintf_s(detail, L"Anchor=%ld,%ld Native=%ld,%ld Panel=%d,%d Size=%d,%d",
+                   anchor.point.x, anchor.point.y, requested.x, requested.y,
+                   pos.x, pos.y, width, height);
+        Wh_SetStringValue(L"QuickSettingsPosition", detail);
+    }
+    RecordPositionStatus(L"Anchored");
+    return true;
+}
+
+BOOL WINAPI SetWindowPosHook(HWND window, HWND after, int x, int y, int cx,
+                             int cy, UINT flags) {
+    WINDOWPOS pos{window, after, x, y, cx, cy, flags};
+    auto state = panels.find(window);
+    if (state != panels.end() && !state->second.positioning) {
+        const bool skipped = (pos.flags & SWP_HIDEWINDOW) ||
+            (((pos.flags & (SWP_NOMOVE | SWP_NOSIZE)) ==
+                  (SWP_NOMOVE | SWP_NOSIZE)) &&
+             !(pos.flags & SWP_SHOWWINDOW));
+        if (!skipped) {
+            const bool adjusted = Positioned() &&
+                AdjustPosition(window, pos, state->second);
+            if (!adjusted && state->second.moved) {
+                // The anchor is gone or this call failed. Do not leave an
+                // already moved panel pinned to an obsolete anchor.
+                if (pos.flags & SWP_NOMOVE) {
+                    pos.x = state->second.nativeX;
+                    pos.flags &= ~SWP_NOMOVE;
+                }
+                state->second.moved = false;
+            }
+        }
+    }
+    return setWindowPosOriginal(window, after, pos.x, pos.y, cx, cy, pos.flags);
+}
+
+void RestoreNativePosition(HWND window, PanelPosition& state) noexcept {
+    if (!state.moved) {
+        return;
+    }
+    const LONG nativeX = state.nativeX;
+    state.moved = false;
+    state.positioning = true;
+    const BOOL restored = SetWindowPos(window, nullptr, nativeX, 0, 0, 0,
+                                       SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (auto entry = panels.find(window); entry != panels.end()) {
+        entry->second.positioning = false;
+    }
+    RecordPositionStatus(restored ? L"RestoredNative" : L"RestoreNativeFailed");
+}
+
+void PositionVisiblePanel(HWND window, PanelPosition& state) noexcept {
+    if (!IsWindowVisible(window) || state.positioning) {
+        return;
+    }
+    if (!Positioned()) {
+        RestoreNativePosition(window, state);
+        return;
+    }
+    RECT current{};
+    if (!GetWindowRect(window, &current)) {
+        return;
+    }
+    // Some show/size paths land here without a user32 SetWindowPos call from
+    // ShellHost. Use the same geometry and leave activation and Z order alone.
+    WINDOWPOS pos{window, nullptr, 0, 0, 0, 0,
+                  SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE |
+                  SWP_NOZORDER | SWP_NOACTIVATE};
+    if (!AdjustPosition(window, pos, state)) {
+        RestoreNativePosition(window, state);
+        return;
+    }
+    if (pos.x == current.left && pos.y == current.top) {
+        return;
+    }
+    state.positioning = true;
+    SetWindowPos(window, nullptr, pos.x, pos.y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (auto entry = panels.find(window); entry != panels.end()) {
+        entry->second.positioning = false;
+    }
+}
+
+UINT InitializeMessage() noexcept {
+    static const UINT message = RegisterWindowMessageW(
+        L"PrismDock.QuickSettings.Initialize");
+    return message;
+}
+
+LRESULT CALLBACK PanelSubclass(HWND window, UINT message, WPARAM wParam,
+                               LPARAM lParam, UINT_PTR id, DWORD_PTR) {
+    if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(window, PanelSubclass, id);
+        panels.erase(window);
+    } else if (message == AnchorChangedMessage()) {
+        if (Enabled()) {
+            if (auto state = panels.find(window); state != panels.end()) {
+                PositionVisiblePanel(window, state->second);
+            }
+        }
+        return 0;
+    } else if (Enabled()) {
+        if (message == InitializeMessage()) {
+            if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
+                Wh_SetIntValue(L"QuickSettingsInitialized", 1);
+            }
+            InitializeForCurrentThread();
+            InitializeSettingsAndTap();
+            return 0;
+        }
+        if (message == WM_WINDOWPOSCHANGED || message == WM_SHOWWINDOW) {
+            const LRESULT result = DefSubclassProc(window, message, wParam, lParam);
+            if (auto state = panels.find(window); state != panels.end()) {
+                PositionVisiblePanel(window, state->second);
+            }
+            return result;
+        }
+    }
+    return DefSubclassProc(window, message, wParam, lParam);
+}
+
+void Attach(HWND window, bool deferXaml) {
+    auto [state, added] = panels.try_emplace(window);
+    if (added && !SetWindowSubclass(window, PanelSubclass, 0, 0)) {
+        panels.erase(state);
+        return;
+    }
+    if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
+        Wh_SetIntValue(L"QuickSettingsAttached", added ? 1 : 2);
+    }
+    if (deferXaml) {
+        // XAML for a new ControlCenterWindow isn't ready during CreateWindow.
+        PostMessageW(window, InitializeMessage(), 0, 0);
+    } else {
+        InitializeForCurrentThread();
+        if (auto entry = panels.find(window); entry != panels.end()) {
+            PositionVisiblePanel(window, entry->second);
+        }
+    }
+}
+
+void Detach(HWND window) noexcept {
+    auto state = panels.find(window);
+    if (state == panels.end() ||
+        !RemoveWindowSubclass(window, PanelSubclass, 0)) {
+        return;
+    }
+    auto position = state->second;
+    panels.erase(state);
+    if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
+        Wh_SetIntValue(L"QuickSettingsAttached", 0);
+        Wh_SetIntValue(L"QuickSettingsInitialized", 0);
+    }
+    RECT current{};
+    if (position.moved && GetWindowRect(window, &current)) {
+        SetWindowPos(window, nullptr, position.nativeX, current.top, 0, 0,
+                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+}
+
+void RestoreNativePositions() noexcept {
+    std::vector<HWND> windows;
+    windows.reserve(panels.size());
+    for (auto const& [window, state] : panels) {
+        if (state.moved) {
+            windows.push_back(window);
+        }
+    }
+    for (HWND window : windows) {
+        if (auto state = panels.find(window); state != panels.end()) {
+            RestoreNativePosition(window, state->second);
+        }
+    }
+}
+
+void RefreshPositions() noexcept {
+    std::vector<HWND> windows;
+    windows.reserve(panels.size());
+    for (auto const& [window, state] : panels) {
+        windows.push_back(window);
+    }
+    for (HWND window : windows) {
+        if (auto state = panels.find(window); state != panels.end()) {
+            PositionVisiblePanel(window, state->second);
+        }
+    }
+}
+
+}  // namespace quickSettings

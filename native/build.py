@@ -1,0 +1,227 @@
+"""Build the unified Prism Dock / Quick Settings / Start Windhawk mod."""
+from pathlib import Path
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+import settings as unified_settings
+
+here = Path(__file__).resolve().parent
+wh = Path(os.environ["LOCALAPPDATA"]) / "Windhawk"
+test = "--test" in sys.argv
+capture = "--capture" in sys.argv
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def part(file):
+    return (here / file).read_text("utf-8-sig") + "\n"
+
+
+# Both pinned GPL upstream sources are hash-checked before any of their lines
+# enter the generated single-file mod.
+src = here / "baseline-20261218-194705" / "windows-11-taskbar-styler.wh.cpp"
+assert digest(src) == "91ff9039dfb79dd0c838ddab448329c7c5a8fea48919f3e6363387d3e2380e23"
+start_src = here / "start" / "styler-1.8.cpp"
+assert digest(start_src) == "45445a38b0a1edbc7438937b476d3859c589008f03e83118d103238f5ba758c2"
+s = src.read_text("utf-8-sig").splitlines()
+s8 = start_src.read_text("utf-8-sig").splitlines()
+
+
+def lines(a, b):
+    return "\n".join(s[a - 1:b]) + "\n"
+
+
+def lines8(a, b):
+    return "\n".join(s8[a - 1:b]) + "\n"
+
+
+metadata = part("metadata.inc")
+version_match = re.search(r"(?m)^// @version\s+(\S+)", metadata)
+assert version_match, "metadata.inc has no version"
+version = version_match.group(1)
+
+engine = (lines(621, 641) + lines(11527, 11532) + '''
+void PromptToRestartExplorer(HRESULT hr) {
+    Wh_Log(L"XAML activation failed: %08X. No process will be restarted.",hr);
+    Wh_SetIntValue(L"ActivationError", static_cast<int>(hr));
+}
+''' + lines(11617, 21505) + part("style.inc") + lines(21630, 22329))
+
+
+def replace(find, sub):
+    global engine
+    assert engine.count(find) == 1, (find[:100], engine.count(find))
+    engine = engine.replace(find, sub)
+
+
+replace('            HRESULT hr = service->AdviseVisualTreeChange(watcher);',
+        '            Wh_SetIntValue(L"ActivationError",0);\n            HRESULT hr = service->AdviseVisualTreeChange(watcher);')
+replace('struct ThemeTargetStyles {',
+        part("config.inc") + part("quick-settings.inc") + '\nstruct ThemeTargetStyles {')
+replace('thread_local std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows;',
+        'thread_local std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows;\n' + part("motion.inc"))
+replace('    switch (uMsg) {\n        case WM_PAINT:\n            ResetTaskbarWindowSurface(hWnd);', '''    if (uMsg == WM_TIMER && wParam == prism::timerId()) {
+        prism::tick(hWnd);
+        return 0;
+    }
+    switch (uMsg) {
+        case WM_PAINT:
+            ResetTaskbarWindowSurface(hWnd);''')
+replace('            g_taskbarSurfaceSubclassedWindows.erase(hWnd);',
+        '            KillTimer(hWnd, prism::timerId());\n            g_taskbarSurfaceSubclassedWindows.erase(hWnd);')
+replace('    g_taskbarSurfaceSubclassedWindows.insert(hWnd);',
+        '    g_taskbarSurfaceSubclassedWindows.insert(hWnd);\n    SetTimer(hWnd, prism::timerId(), 32, nullptr);')
+replace("    // The app's resources can be reset during initialization, even after the",
+        '''    prism::observe(elementId,element);
+    // The app's resources can be reset during initialization, even after the''')
+replace('void CleanupCustomizations(ElementId elementId) {',
+        'void CleanupCustomizations(ElementId elementId) {\n    prism::forget(elementId);')
+replace('void UninitializeForCurrentThread() {',
+        'void UninitializeForCurrentThread() {\n    prism::stop();')
+replace('    if (!g_settings.clickThroughTaskbar) {\n        return;\n    }\n\n    auto source = inspectable.try_as<wuxh::DesktopWindowXamlSource>();',
+        '    auto source = inspectable.try_as<wuxh::DesktopWindowXamlSource>();')
+replace('    wuc::Compositor m_compositor;', '''    bool m_prismMain = false;
+    bool m_prismPanel = false;
+    bool m_companion = false;
+    wuc::Compositor m_compositor;''')
+replace('    auto createProxy = [&](winrt::hstring const& themeResourceKey)', '''    try {
+        auto parent=Media::VisualTreeHelper::GetParent(element);
+        auto parentFe=parent ? parent.try_as<FrameworkElement>() : nullptr;
+        m_prismMain=parent && winrt::get_class_name(parent)==L"Taskbar.TaskbarBackground";
+        m_prismPanel=quickSettings::shellHost && fe && fe.Name()==L"ControlCenterRegion";
+        m_companion=parentFe && parentFe.Name()==L"CompanionRoot";
+    }catch(...){}
+    auto createProxy = [&](winrt::hstring const& themeResourceKey)''')
+# Blend and Composite expose the same single UINT32 Mode property.
+replace("    D2D1_COMPOSITE_MODE Mode = D2D1_COMPOSITE_MODE_SOURCE_OVER;", """    D2D1_COMPOSITE_MODE Mode = D2D1_COMPOSITE_MODE_SOURCE_OVER;
+    std::optional<D2D1_BLEND_MODE> Blend;""")
+replace("*id = CLSID_D2D1Composite;", "*id = Blend ? CLSID_D2D1Blend : CLSID_D2D1Composite;")
+c1 = engine.index("HRESULT CompositeEffect::GetProperty(")
+c2 = engine.index("HRESULT CompositeEffect::GetSource(", c1)
+prop = engine[c1:c2]
+replace(prop, prop.replace("CreateUInt32((UINT32)Mode)", "CreateUInt32(Blend ? UINT32(*Blend) : UINT32(Mode))"))
+
+# Start's single-pass lens and the shared brush changes needed to drive it.
+replace('wuc::CompositionBrush XamlBlurBrush::CreateEffectBrush()',
+        part("lens.inc") + part("start/lens.inc") + '\nwuc::CompositionBrush XamlBlurBrush::CreateEffectBrush()')
+replace("    // 2. Saturation (optional)", "    winrt::com_ptr<ColorMatrixEffect> satMatrix;")
+replace("        auto satMatrix = ", "        satMatrix = ")
+replace("    auto factory = m_compositor.CreateEffectFactory(*compositeEffect);", '''#ifdef PRISM_PROBE
+    if(prismConfig::host==prismConfig::Host::ShellHost)Wh_SetStringValue(L"QuickBrush",m_prismPanel?L"panel":L"other");
+#endif
+    if(m_prismMain || m_prismPanel){
+        int amount=Wh_GetIntSetting(L"DockGlass.Refraction");
+        if(amount>0){
+            if(auto lens=prismLens::create(m_compositor,backdropBrush,topOfStack,*floodEffect,amount,m_prismPanel))return lens;
+        }else prismLens::record(L"Active=0 Disabled=1",m_prismPanel);
+    }
+#ifdef PRISM_PROBE
+    if(prismConfig::host==prismConfig::Host::StartMenu){
+        Wh_SetIntValue(L"StartBrushSat",satMatrix?1:0);
+        Wh_SetIntValue(L"StartBrushBlur",int(m_blurAmount*100));
+        Wh_SetIntValue(L"StartBrushCompanion",m_companion?1:0);
+    }
+#endif
+    if(satMatrix && prismConfig::host==prismConfig::Host::StartMenu){
+        if(auto glass=startLens::create(m_compositor,backdropBrush,*blurEffect,*satMatrix,*compositeEffect,m_companion))return glass;
+    }
+    auto factory = m_compositor.CreateEffectFactory(*compositeEffect);''')
+replace("        CompositionBrush(ShouldUseFallback() ? CreateFallbackBrush()\n                                             : CreateEffectBrush());", """        try {
+#ifdef PRISM_PROBE
+            if(prismConfig::host==prismConfig::Host::StartMenu)Wh_SetIntValue(L"StartBrushFallback",ShouldUseFallback()?1:0);
+            if(prismConfig::host==prismConfig::Host::ShellHost)Wh_SetIntValue(L"QuickFallback",ShouldUseFallback()?1:0);
+#endif
+            CompositionBrush(ShouldUseFallback() ? CreateFallbackBrush() : CreateEffectBrush());
+        } catch(...) {
+            CompositionBrush(CreateFallbackBrush());
+        }""")
+replace('    EnsureTaskbarSurfaceSubclasses();\n\n    ProcessAllStylesFromSettings();',
+        '    if (!quickSettings::shellHost) EnsureTaskbarSurfaceSubclasses();\n\n    ProcessAllStylesFromSettings();')
+replace('    BOOL bTextualClassName = ((ULONG_PTR)lpClassName & ~(ULONG_PTR)0xffff) != 0;', '''    if (prismConfig::host == prismConfig::Host::StartMenu) {
+        prismStart::onWindowCreated(hWnd, lpClassName);
+        return;
+    }
+    if (prismConfig::host == prismConfig::Host::ShellHost) {
+        if (quickSettings::Enabled() && quickSettings::IsPanel(hWnd)) {
+            quickSettings::Attach(hWnd, true);
+        }
+        return;
+    }
+    if (!prismConfig::dockActive.load(std::memory_order_relaxed)) {
+        return;
+    }
+
+    BOOL bTextualClassName = ((ULONG_PTR)lpClassName & ~(ULONG_PTR)0xffff) != 0;''')
+replace('            if (_wcsicmp(szClassName, L"XamlExplorerHostIslandWindow") == 0 ||',
+        '''            if (quickSettings::shellHost) {
+                if (quickSettings::IsPanel(hWnd)) param.hWnds->push_back(hWnd);
+                return TRUE;
+            }
+
+            if (_wcsicmp(szClassName, L"XamlExplorerHostIslandWindow") == 0 ||''')
+
+if capture:
+    replace('const bool inside=enabled && inHost;', 'const bool inside=enabled && inHost && snapshot::d.shot>1;')
+    replace("namespace prism {", "#include <winrt/Windows.UI.Xaml.Media.Imaging.h>\nnamespace prism {")
+    replace('void tick(HWND h) noexcept {', part('checks/snapshot.inc') + part('checks/desktop.inc') + '\nvoid tick(HWND h) noexcept {')
+    replace('        updateDesktop(h,screen,pt,inHost);', '        if(!snapshot::d.desktop)updateDesktop(h,screen,pt,inHost);')
+    replace('        if(debug && sample.phase){', '        if(report)desktopTest::check();\n        if(debug && sample.phase){')
+    replace('        bool report=debug', '        if(debug && now>=ready) snapshot::process(now);\n        bool report=debug')
+    replace('void stop() noexcept {', 'namespace snapshot {void reset() noexcept;}\nvoid stop() noexcept {\n    snapshot::reset();')
+
+# Start only contributes the three pinned pieces: GetCoreWnd plus the two
+# namespace slices, with its probe compiled only into diagnostic builds.
+engine += lines8(21771, 21803) + "\n"
+if test:
+    engine += part("start/probe.inc")
+engine += part("start/start.inc") + part("mod.inc")
+
+code = (metadata + unified_settings.metadata() +
+        ("#define PRISM_PROBE\n" if test else "") +
+        "#include <windows.h>\n#include <shcore.h>\n" + engine)
+if not test:
+    code = re.sub(r'^#ifdef PRISM_PROBE\n.*?^#endif\n',
+                  lambda m: m[0].split('#else\n')[-1].split('#endif')[0] if '#else\n' in m[0] else '',
+                  code, flags=re.S | re.M)
+    assert 'PRISM_PROBE' not in code and 'probe::' not in code and 'apply(w,opening);' in code
+assert '@version         ' + version in code
+out = here / 'prism-dock.wh.cpp'
+out.write_bytes(code.encode("utf-8"))
+if '--source' in sys.argv:
+    sys.exit()
+
+compiler = wh / 'Compiler'
+target = here / 'prism-dock.dll'
+tmp = here / 'prism-dock.build.dll'
+args = [
+    str(compiler / 'bin/clang++.exe'), '-std=c++23', '-O2', '-shared', '-DUNICODE',
+    '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-D_WIN32_IE=0x0A00',
+    '-DNTDDI_VERSION=0x0A000008', '-D__USE_MINGW_ANSI_STDIO=0', '-DWH_MOD',
+    '-DWH_MOD_ID=L"local@prism-dock"', f'-DWH_MOD_VERSION=L"{version}"',
+    str(wh / 'Engine/1.7.3/64/windhawk.lib'), '-x', 'c++', str(out), '-include',
+    'windhawk_api.h', '-target', 'x86_64-w64-mingw32', '-Wl,--export-all-symbols',
+    '-o', str(tmp), *re.search(r'@compilerOptions\s+(.+)', code).group(1).split(),
+]
+t = time.monotonic()
+proc = subprocess.run(args, cwd=compiler, capture_output=True)
+(here / 'build.log').write_bytes(proc.stdout + proc.stderr)
+if proc.returncode:
+    print(proc.stderr.decode(errors="replace")[:4200].encode("ascii", "replace").decode())
+    sys.exit(1)
+tmp.replace(target)
+manifest = {
+    'version': version,
+    'test': test,
+    'capture': capture,
+    'prism-dock.wh.cpp': digest(out),
+    'prism-dock.dll': digest(target),
+}
+(here / 'build.json').write_text(json.dumps(manifest, indent=2))
+print('Built in', round(time.monotonic() - t, 1), 's', manifest)
