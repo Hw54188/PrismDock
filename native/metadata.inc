@@ -4,7 +4,7 @@
 // @name:zh-CN      棱镜 Dock
 // @description     Prism glass for the Windows 11 taskbar, Start menu and Quick Settings in one Windhawk mod
 // @description:zh-CN 一体式棱镜玻璃：任务栏 Dock、开始菜单与快速设置统一由一个 Windhawk 模块控制
-// @version         0.5.0
+// @version         0.5.1
 // @author          Prism Dock local project
 // @include         explorer.exe
 // @include         ShellHost.exe
@@ -24,21 +24,47 @@
 // Taskbar Dock Animation by Ph0en1x-dev. Prism motion and layout are custom.
 // ==WindhawkModReadme==
 /*
-# 棱镜 Dock
+# ✨ Prism Dock · 棱镜 Dock
 
-适配 Windows 11 26H2 x64 横向居中任务栏。一个模块同时控制 Dock、开始菜单和快速设置，三项可在设置中分别开关。
-请在 Windhawk 中停用原来的「棱镜开始菜单」0.1.0，并关闭另外两个任务栏样式和动画插件。
-使用 Windows 原生任务按钮、通知区域、隐藏图标面板、显示桌面、开始菜单与快速设置。
-系统决定显示哪些图标。可在 Windows 设置中调整任务栏行为。
-玻璃边缘分别采样实时背景的红、绿、蓝三个通道，近似曲面折射。色散设为 0 可以只保留折射，折射设为 0 可恢复普通模糊。
-默认隐藏应用按钮的固定背景，保留运行指示条。可单独开关 Dock 动画，图标缩放不改变按钮的点击范围。
-快速设置使用 Dock 的玻璃材质，并在网络、音量、电池按钮组上方展开。关闭 Dock 时快速设置回到系统位置。
-开始菜单的底色、模糊、圆角和折射有独立参数。高对比度下由系统接管样式。
+**Prism glass for the Windows 11 taskbar, Start menu, and Quick Settings.**
 
-停用此 Mod 可恢复 Windows 布局。若需要旧外观，停用本 Mod 后再开启原 Taskbar Styler。
+**为 Windows 11 的任务栏、开始菜单和快速设置添上棱镜玻璃。**
 
-XAML engine based on Windows 11 Taskbar Styler v1.11.2 and Windows 11 Start
-Menu Styler v1.8 by m417z, licensed under GNU GPL v3.
-The VisualTreeWatcher implementation is based on XAML Diagnostics, see source comments.
+| 🪟 Platform | ⚙️ Tested with | ⚖️ License |
+| :---: | :---: | :---: |
+| **Windows 11 x64** · Build 26300 | **Windhawk 1.7.3** | **GPL-3.0-only** |
+
+## ✦ Highlights · 功能亮点
+
+| | English | 简体中文 |
+| :---: | :--- | :--- |
+| 🎛️ | **One mod, three surfaces.** Toggle Taskbar Dock, Start menu, and Quick Settings independently, with native buttons, menus, and click targets intact. | **一个 Mod，三处界面。** 任务栏 Dock、开始菜单与快速设置可分别开关，保留原生按钮、菜单和点击区域。 |
+| 💎 | **Glass you can shape.** Tune tint, blur, corner radius, edge refraction, and dispersion. Dock and Start menu have separate glass settings; Quick Settings shares the Dock glass. | **随心雕琢的玻璃。** 可调底色浓度、模糊、圆角、边缘折射与色散。Dock 与开始菜单各有独立的玻璃参数，快速设置沿用 Dock 的玻璃。 |
+| 🧲 | **Hover in motion.** Icons magnify smoothly as the pointer approaches, neighboring icons follow, and a highlight tracks across the Dock. Click areas stay unchanged. | **指尖下的灵动悬停。** 图标随鼠标接近平滑放大，相邻图标联动，高光沿 Dock 跟随；点击范围保持不变。 |
+| 🎚️ | **Details, your way.** Hover animation is optional. App-button backgrounds, a time-only clock, and the four-square tray icon can each be configured. | **细节，按你的喜好。** 悬停动画可开关；应用按钮背景、只显示时间的时钟和四格托盘图标均可分别设置。 |
+| 🧩 | **Native by design.** Uses Windows' own task buttons, notification area, hidden-icons panel, Show desktop, Start menu, and Quick Settings. | **原生体验。** 沿用 Windows 原生任务按钮、通知区域、隐藏图标面板、显示桌面、开始菜单和快速设置。 |
+| 🌐 | **Bilingual settings.** Labels and descriptions follow Windhawk's display language: English or Simplified Chinese. | **双语设置。** 设置项名称和说明跟随 Windhawk 界面语言，支持英文与简体中文。 |
+
+✨ **Tuning tip:** Set **Edge dispersion** to 0 for cleaner edges. To keep only ordinary blur, set **Edge refraction** to 0; this also disables dispersion.
+
+✨ **调参小贴士：** 想让边缘更清晰，可先将**边缘色散**调到 0。想只保留普通模糊，将**边缘折射**调到 0，这会同时关闭色散。
+
+## 🚀 Quick start · 快速上手
+
+| | English | 简体中文 |
+| :---: | :--- | :--- |
+| 1️⃣ | **Clear the way.** Disable other Windhawk mods that style or animate these surfaces, including the legacy standalone Prism Start Menu 0.1.0. | **先排除冲突。** 停用其他会修改这些界面样式或动画的 Windhawk Mod，包括旧版独立「棱镜开始菜单」0.1.0。 |
+| 2️⃣ | **Enable and tune.** Turn on Prism Dock, open its settings, and use the switches at the top to choose your surfaces. | **启用并调节。** 启用「棱镜 Dock」并打开设置，用顶部开关选择要使用的界面区域。 |
+| 3️⃣ | **Restore anytime.** Turn off a switch to restore that surface, or disable the whole mod to return to the native Windows layout. | **随时恢复。** 关闭对应开关即可恢复该区域，停用整个 Mod 则恢复 Windows 原生布局。 |
+
+## ⚠️ Compatibility · 兼容性
+
+**English —** Prism Dock only initializes on **Windows 11 x64, OS build 26300** (run `winver` to check). The layout is tuned for a centered horizontal taskbar at the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested. High-contrast mode leaves native Windows styling in place.
+
+**简体中文 —** Prism Dock 仅在 **Windows 11 x64 内部版本 26300** 上初始化（可运行 `winver` 查看）。当前布局针对屏幕底部居中的横向任务栏；多显示器、其他 DPI 或缩放设置尚未充分测试。高对比度下由 Windows 接管原生样式。
+
+---
+
+*GPL-3.0-only · Built on m417z's [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) and [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler). XAML and brush paths also draw on TranslucentTB ExplorerTAP; layout and motion are informed by the Windows 11 Taskbar Styling Guide and Taskbar Dock Animation.*
 */
 // ==/WindhawkModReadme==

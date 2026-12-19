@@ -34,3 +34,4 @@ __pycache__/
 !/native/checks/desktop.inc
 !/native/checks/snapshot.inc
 !/native/checks/motion_test.py
+!/native/checks/settings_test.py

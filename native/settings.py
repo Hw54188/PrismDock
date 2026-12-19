@@ -5,41 +5,77 @@ from pathlib import Path
 import sys
 
 
+def text(en, zh):
+    return {"en": en, "zh-CN": zh}
+
+
 def glass(start=False):
+    tint_hint = (
+        text("45–85. A higher value can make light text easier to read.",
+             "45–85。调高可让浅色文字更清楚。") if start else
+        text("0–85. Quick Settings uses at least 59% to keep text readable.",
+             "0–85。快速设置面板最低使用 59%，保证文字可读。")
+    )
     return [
-        ("GlassAlpha", 75 if start else 34, "底色浓度（%）",
-         "45–85。调高可让浅色文字更清楚。" if start else
-         "0–85。快速设置面板最低使用 59%，保证文字可读。"),
-        ("Blur", 16 if start else 8, "模糊半径", "0–30。数值越大，背景越模糊。"),
-        ("Corner", 16, "圆角半径", "6–24 个逻辑像素。"),
-        ("Refraction", 10 if start else 72, "边缘折射", "0–100。设为 0 同时关闭色散。"),
-        ("Dispersion", 35, "边缘色散", "0–100。设为 0 可单独关闭色散。"),
+        ("GlassAlpha", 75 if start else 34, text("Tint (%)", "底色浓度（%）"), tint_hint),
+        ("Blur", 16 if start else 8, text("Blur radius", "模糊半径"),
+         text("0–30. Higher values blur the background more.", "0–30。数值越大，背景越模糊。")),
+        ("Corner", 16, text("Corner radius", "圆角半径"),
+         text("6–24 logical pixels.", "6–24 个逻辑像素。")),
+        ("Refraction", 10 if start else 72, text("Edge refraction", "边缘折射"),
+         text("0–100. Setting it to 0 also disables dispersion.", "0–100。设为 0 同时关闭色散。")),
+        ("Dispersion", 35, text("Edge dispersion", "边缘色散"),
+         text("0–100. Set to 0 to turn off dispersion without affecting refraction.",
+              "0–100。设为 0 可单独关闭色散。")),
     ]
 
 
-# None denotes top-level switches. Keep keys stable when refining labels.
+# None denotes top-level switches. Keep keys and order stable when refining labels.
 GROUPS = [
-    (None, "", [
-        ("Dock", True, "任务栏 Dock", "控制任务栏布局、玻璃、动画和通知区域。"),
-        ("StartMenu", True, "开始菜单", "控制主面板、搜索框和手机侧栏。"),
-        ("QuickSettings", True, "快速设置", "使用 Dock 玻璃。找不到任务栏按钮时保留系统位置。"),
+    (None, None, [
+        ("Dock", True, text("Taskbar Dock", "任务栏 Dock"),
+         text("Controls taskbar layout, glass, animations, and the notification area.",
+              "控制任务栏布局、玻璃、动画和通知区域。")),
+        ("StartMenu", True, text("Start menu", "开始菜单"),
+         text("Controls the main panel, search box, and mobile-device sidebar.",
+              "控制主面板、搜索框和手机侧栏。")),
+        ("QuickSettings", True, text("Quick Settings", "快速设置"),
+         text("Uses the Dock glass. If the taskbar buttons cannot be found, it keeps its system position.",
+              "使用 Dock 玻璃。找不到任务栏按钮时保留系统位置。")),
     ]),
-    ("Motion", "Dock 动画", [
-        ("Animation", True, "启用悬停动画", "控制图标缩放、相邻图标移动和跟随高光。"),
-        ("Magnify", 130, "图标放大比例（%）", "100–150。设为 100 保留高光，关闭放大。"),
-        ("Radius", 96, "鼠标影响半径", "40–220 个逻辑像素。数值越大，参与动画的图标越多。"),
+    ("Motion", text("Dock animation", "Dock 动画"), [
+        ("Animation", True, text("Enable hover animation", "启用悬停动画"),
+         text("Controls icon scaling, neighboring icon movement, and the pointer-following highlight.",
+              "控制图标缩放、相邻图标移动和跟随高光。")),
+        ("Magnify", 130, text("Icon magnification (%)", "图标放大比例（%）"),
+         text("100–150. Set to 100 to keep the highlight without enlarging icons.",
+              "100–150。设为 100 保留高光，关闭放大。")),
+        ("Radius", 96, text("Mouse influence radius", "鼠标影响半径"),
+         text("40–220 logical pixels. Higher values include more icons in the animation.",
+              "40–220 个逻辑像素。数值越大，参与动画的图标越多。")),
     ]),
-    ("Layout", "任务按钮与通知区域", [
-        ("AppBackground", False, "显示应用按钮背景", "开启后会限制放大幅度，避免图标超出底板。"),
-        ("SingleLine", True, "时钟只显示时间", "关闭后恢复日期。"),
-        ("GridIcon", True, "使用四格托盘图标", "关闭后恢复隐藏图标箭头。"),
+    ("Layout", text("Task buttons and notification area", "任务按钮与通知区域"), [
+        ("AppBackground", False, text("Show app-button backgrounds", "显示应用按钮背景"),
+         text("When enabled, limits magnification so icons stay inside their background plates.",
+              "开启后会限制放大幅度，避免图标超出底板。")),
+        ("SingleLine", True, text("Time-only clock", "时钟只显示时间"),
+         text("Turn off to restore the date.", "关闭后恢复日期。")),
+        ("GridIcon", True, text("Use four-square tray icon", "使用四格托盘图标"),
+         text("Turn off to restore the hidden-icons arrow.", "关闭后恢复隐藏图标箭头。")),
     ]),
-    ("DockGlass", "Dock 与快速设置 · 玻璃", glass()),
-    ("StartGlass", "开始菜单 · 玻璃", glass(start=True)),
-    ("Advanced", "高级与诊断", [
-        ("Diagnostics", False, "记录任务栏布局", "仅供调试。会短暂缩放一个图标并记录尺寸。"),
+    ("DockGlass", text("Dock and Quick Settings · Glass", "Dock 与快速设置 · 玻璃"), glass()),
+    ("StartGlass", text("Start menu · Glass", "开始菜单 · 玻璃"), glass(start=True)),
+    ("Advanced", text("Advanced and diagnostics", "高级与诊断"), [
+        ("Diagnostics", False, text("Log taskbar layout", "记录任务栏布局"),
+         text("For debugging only. Briefly rescales one icon and records its dimensions.",
+              "仅供调试。会短暂缩放一个图标并记录尺寸。")),
     ]),
 ]
+
+
+def localized_lines(indent, key, value):
+    return [f"{indent}{key}: {value['en']}",
+            f"{indent}{key}:zh-CN: {value['zh-CN']}"]
 
 
 def metadata():
@@ -49,11 +85,11 @@ def metadata():
         if group:
             lines.append(f"- {group}:")
         for key, default, label, hint in fields:
-            lines.extend([f"{indent}- {key}: {str(default).lower()}",
-                          f"{indent}  $name: {label}",
-                          f"{indent}  $description: {hint}"])
+            lines.append(f"{indent}- {key}: {str(default).lower()}")
+            lines.extend(localized_lines(indent + "  ", "$name", label))
+            lines.extend(localized_lines(indent + "  ", "$description", hint))
         if group:
-            lines.append(f"  $name: {title}")
+            lines.extend(localized_lines("  ", "$name", title))
     return "\n".join(lines + ["*/", "// ==/WindhawkModSettings==", ""])
 
 

@@ -1,13 +1,13 @@
 # Prism Dock
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [Chinese](README.zh-CN.md)
 
 Prism Dock is a single [Windhawk](https://windhawk.net/) mod that brings prism-style glass to the Windows 11 taskbar, Start menu, and Quick Settings. Each surface can be toggled independently, and Windows keeps its native buttons, menus, and click targets.
 
 > [!IMPORTANT]
-> **Compatibility:** Prism Dock 0.5.0 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
+> **Compatibility:** Prism Dock 0.5.1 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
 
-[Full source](native/prism-dock.wh.cpp) · [Download the 0.5.0 single-file source](https://raw.githubusercontent.com/Hw54188/PrismDock/v0.5.0/native/prism-dock.wh.cpp) · [Report an issue](https://github.com/Hw54188/PrismDock/issues)
+[Full source](native/prism-dock.wh.cpp) · [Download the 0.5.1 single-file source](https://raw.githubusercontent.com/Hw54188/PrismDock/v0.5.1/native/prism-dock.wh.cpp) · [Report an issue](https://github.com/Hw54188/PrismDock/issues)
 
 ## Installation
 
@@ -19,16 +19,16 @@ If Windhawk uses a process whitelist, make sure `explorer.exe`, `StartMenuExperi
 
 ## Appearance and tuning
 
-The in-app setting labels are currently in Chinese. The table below gives their English names, default values, and ranges.
+Setting labels and descriptions follow Windhawk's display language. Both English and Simplified Chinese are included; the table below lists their English names, default values, and ranges. The mod's built-in Details page presents a bilingual overview with highlights, a quick start, and compatibility notes side by side.
 
 | Settings group | Controls |
 | --- | --- |
-| **Top-level switches** | **Taskbar Dock** (`任务栏 Dock`), **Start menu** (`开始菜单`), and **Quick Settings** (`快速设置`) are all enabled by default. |
-| **Dock animation** (`Dock 动画`) | **Enable hover animation** (`启用悬停动画`): on. **Icon magnification** (`图标放大比例`): 130%, range 100–150%; set it to 100% to keep the pointer-following highlight without enlarging icons. **Mouse influence radius** (`鼠标影响半径`): 96 logical pixels, range 40–220. |
-| **Task buttons and notification area** (`任务按钮与通知区域`) | **App-button backgrounds** (`显示应用按钮背景`): off; enabling them limits magnification so icons stay inside their plates. **Time-only clock** (`时钟只显示时间`): on; turn off to restore the date. **Four-square tray icon** (`使用四格托盘图标`): on; turn off to restore the hidden-icons arrow. |
-| **Dock and Quick Settings glass** (`Dock 与快速设置 · 玻璃`) | **Tint** (`底色浓度`): 34%, range 0–85. **Blur radius** (`模糊半径`): 8, range 0–30. **Corner radius** (`圆角半径`): 16 logical pixels, range 6–24. **Edge refraction** (`边缘折射`): 72, range 0–100. **Edge dispersion** (`边缘色散`): 35, range 0–100. Quick Settings uses this glass with a minimum tint of 59% and tries to follow the network, volume, and battery button group; if it cannot find that group, it keeps its native position. |
-| **Start menu glass** (`开始菜单 · 玻璃`) | **Tint** (`底色浓度`): 75%, range 45–85. **Blur radius** (`模糊半径`): 16, range 0–30. **Corner radius** (`圆角半径`): 16 logical pixels, range 6–24. **Edge refraction** (`边缘折射`): 10, range 0–100. **Edge dispersion** (`边缘色散`): 35, range 0–100. The main panel and mobile-device sidebar share these values, which are stored separately from the Dock values. |
-| **Advanced and diagnostics** (`高级与诊断`) | **Log taskbar layout** (`记录任务栏布局`): off. For debugging only; briefly rescales one icon and records layout information. Leave it off for normal use. |
+| **Top-level switches** | **Taskbar Dock**, **Start menu**, and **Quick Settings** are all enabled by default. |
+| **Dock animation** | **Enable hover animation**: on. **Icon magnification (%)**: 130%, range 100–150%; set it to 100% to keep the pointer-following highlight without enlarging icons. **Mouse influence radius**: 96 logical pixels, range 40–220. |
+| **Task buttons and notification area** | **Show app-button backgrounds**: off; enabling this limits magnification so icons stay inside their plates. **Time-only clock**: on; turn off to restore the date. **Use four-square tray icon**: on; turn off to restore the hidden-icons arrow. |
+| **Dock and Quick Settings · Glass** | **Tint (%)**: 34%, range 0–85. **Blur radius**: 8, range 0–30. **Corner radius**: 16 logical pixels, range 6–24. **Edge refraction**: 72, range 0–100. **Edge dispersion**: 35, range 0–100. Quick Settings uses this glass with a minimum tint of 59% and tries to follow the network, volume, and battery button group; if it cannot find that group, it keeps its native position. |
+| **Start menu · Glass** | **Tint (%)**: 75%, range 45–85. **Blur radius**: 16, range 0–30. **Corner radius**: 16 logical pixels, range 6–24. **Edge refraction**: 10, range 0–100. **Edge dispersion**: 35, range 0–100. The main panel and mobile-device sidebar share these values, which are stored separately from the Dock values. |
+| **Advanced and diagnostics** | **Log taskbar layout**: off. For debugging only; briefly rescales one icon and records its dimensions. Leave it off for normal use. |
 
 For crisper glass edges, set **Edge dispersion** to 0 first. To keep only ordinary blur, set **Edge refraction** to 0; this also disables dispersion.
 
@@ -50,15 +50,16 @@ Local compilation and the animation test use the portable Windhawk 1.7.3 install
 ```powershell
 python native/build.py
 python native/checks/motion_test.py
+python native/checks/settings_test.py
 ```
 
-`build.py` compiles `native/prism-dock.dll` and writes a `native/build.json` manifest. `motion_test.py` checks the icon damping curve at 8, 16, and 32 ms timer intervals; it is not a GPU frame-rate or latency benchmark.
+`build.py` compiles `native/prism-dock.dll` and writes a `native/build.json` manifest. `motion_test.py` checks the icon damping curve at 8, 16, and 32 ms timer intervals; it is not a GPU frame-rate or latency benchmark. `settings_test.py` checks the English and `zh-CN` setting metadata and verifies that setting keys, order, and defaults are unchanged.
 
 The Windhawk entry points and per-process update logic live in [mod.inc](native/mod.inc); [config.inc](native/config.inc) defines which settings each host reads. The taskbar combines [layout](native/style.inc), [animation](native/motion.inc), and [refraction](native/lens.inc). [Quick Settings](native/quick-settings.inc) handles panel positioning, while the [Start menu](native/start/start.inc) uses its own [lens algorithm](native/start/lens.inc).
 
 ## License and credits
 
-Prism Dock is released under the [GNU GPL v3.0](LICENSE), identified as `GPL-3.0-only`. Prism Dock 0.5.0 (2026-12-19) modifies the original window integration, XAML styling, and brush logic, and adds Dock layout, hover animation, glass refraction, Quick Settings positioning, and unified settings.
+Prism Dock is released under the [GNU GPL v3.0](LICENSE), identified as `GPL-3.0-only`. Prism Dock 0.5.1 (2026-12-19) modifies the original window integration, XAML styling, and brush logic, and adds Dock layout, hover animation, glass refraction, Quick Settings positioning, unified settings, and English and Simplified Chinese localization.
 
 - m417z's [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) and [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler) provide the upstream foundation. This repository retains pinned copies of both versions and their original attribution.
 - XAML observation and brush implementation are derived from [TranslucentTB ExplorerTAP](https://github.com/TranslucentTB/TranslucentTB/tree/release/ExplorerTAP).
