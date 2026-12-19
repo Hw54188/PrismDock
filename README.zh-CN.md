@@ -5,9 +5,9 @@
 Prism Dock 是一个 [Windhawk](https://windhawk.net/) Mod，为 Windows 11 的任务栏、开始菜单和快速设置加上棱镜式玻璃效果。三个区域可以单独开关，并保留系统原生按钮、菜单和点击区域。
 
 > [!IMPORTANT]
-> **兼容性：** Prism Dock 0.5.1 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。
+> **兼容性：** Prism Dock 0.6.1 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。
 
-[查看完整源码](native/prism-dock.wh.cpp) · [下载 0.5.1 单文件源码](https://raw.githubusercontent.com/Hw54188/PrismDock/v0.5.1/native/prism-dock.wh.cpp) · [反馈问题](https://github.com/Hw54188/PrismDock/issues)
+[查看完整源码](native/prism-dock.wh.cpp) · [下载当前单文件源码](https://raw.githubusercontent.com/Hw54188/PrismDock/main/native/prism-dock.wh.cpp) · [反馈问题](https://github.com/Hw54188/PrismDock/issues)
 
 ## 安装
 
@@ -31,6 +31,7 @@ Mod 内置的「详情」页也采用中英双语并排排版，包含功能亮�
 | **Dock 与快速设置 · 玻璃** | **底色浓度（%）**：34%，范围 0–85。**模糊半径**：8，范围 0–30。**圆角半径**：16 个逻辑像素，范围 6–24。**边缘折射**：72，范围 0–100。**边缘色散**：35，范围 0–100。快速设置使用这组玻璃参数，底色浓度最低为 59%，并尽量跟随网络、音量、电池按钮组；找不到该按钮组时保留系统原生位置。 |
 | **开始菜单 · 玻璃** | **底色浓度（%）**：75%，范围 45–85。**模糊半径**：16，范围 0–30。**圆角半径**：16 个逻辑像素，范围 6–24。**边缘折射**：10，范围 0–100。**边缘色散**：35，范围 0–100。主面板和手机侧栏共用这组值，并与 Dock 参数独立保存。 |
 | **高级与诊断** | **记录任务栏布局**：默认关闭。仅供调试：会短暂缩放一个图标并记录其尺寸，日常使用建议关闭。 |
+| **材质** | 默认预设为 `custom`，沿用已有玻璃设置。可选择 `clear`、`balanced` 或 `rich` 调整高光和底色。 |
 
 想让玻璃边缘更清晰，可先将**边缘色散**调到 0。想只保留普通模糊，可将**边缘折射**调到 0，这会同时关闭色散。
 
@@ -53,15 +54,23 @@ git diff --exit-code -- native/prism-dock.wh.cpp
 python native/build.py
 python native/checks/motion_test.py
 python native/checks/settings_test.py
+python native/checks/material_test.py
+python native/checks/hover_bounds_test.py
+python native/checks/chevron_test.py
+python native/checks/dock_width_test.py
+python native/checks/runtime_policy_test.py
+python native/checks/timer_benchmark.py
 ```
 
-`build.py` 会编译 `native/prism-dock.dll` 并写入 `native/build.json` 构建清单。`motion_test.py` 检查 8、16、32 ms 定时器间隔下的图标阻尼曲线，它不是 GPU 帧率或延迟基准。`settings_test.py` 检查英文与 `zh-CN` 设置元数据，并确认设置键、顺序和默认值没有变化。
+`build.py` 会编译 `native/prism-dock.dll` 并写入 `native/build.json` 构建清单。回归测试覆盖 8、16、32 ms 的图标阻尼曲线、双语设置兼容性、材质、托盘边界与宽度、计时器调度、贴图缓存和快速设置定位回退。
+
+`timer_benchmark.py` 在独立消息窗口中模拟 250 Hz 鼠标移动，最长持续 120 ms，测量首次收到 `WM_TIMER` 的时间。可传入本机可信的旧版 `motion.inc` 路径做对照。每版运行 51 次，不移动桌面光标。结果受系统调度影响，无法据此判断实际帧率或屏幕显示延迟。
 
 Windhawk 入口和按进程更新逻辑位于 [mod.inc](native/mod.inc)，[config.inc](native/config.inc) 定义各宿主读取哪些设置。任务栏由[布局](native/style.inc)、[动画](native/motion.inc) 和[折射](native/lens.inc) 组成。[快速设置](native/quick-settings.inc) 负责面板定位，[开始菜单](native/start/start.inc) 使用[独立折射算法](native/start/lens.inc)。
 
 ## 许可与来源
 
-按 [GNU GPL v3.0](LICENSE) 发布，标识为 `GPL-3.0-only`。Prism Dock 0.5.1（2026-12-19）修改了原有的窗口接入、XAML 样式和画刷逻辑，加入 Dock 布局、悬停动画、玻璃折射、快速设置定位、统一设置，以及英文与简体中文本地化。
+按 [GNU GPL v3.0](LICENSE) 发布，标识为 `GPL-3.0-only`。Prism Dock 0.6.1（2026-12-19）修改了原有的窗口接入、XAML 样式和画刷逻辑，加入 Dock 布局、悬停动画、玻璃折射、快速设置定位、统一设置，以及英文与简体中文本地化。
 
 - m417z 的 [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) 和 [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler) 提供上游基础，仓库保留两份固定版本的源码与原始署名。
 - XAML 观察与画刷实现源自 [TranslucentTB ExplorerTAP](https://github.com/TranslucentTB/TranslucentTB/tree/release/ExplorerTAP)。

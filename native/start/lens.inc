@@ -3,6 +3,18 @@
 // the live desktop. The normalization brush only sees a static geometry mask.
 namespace startLens {
 using Source = wge::IGraphicsEffectSource;
+thread_local prismLens::SurfaceCache weightCache;
+inline void resetCache() noexcept {
+    weightCache.clear();
+}
+inline void reportCache() noexcept {
+    if(!Wh_GetIntSetting(L"Advanced.Diagnostics"))return;
+    wchar_t text[160];
+    swprintf_s(text,L"Hits=%llu Misses=%llu Entries=%zu",
+        (unsigned long long)weightCache.hits,(unsigned long long)weightCache.misses,
+        weightCache.entries.size());
+    Wh_SetStringValue(L"MaterialCacheStart",text);
+}
 Source blend(Source a, Source b, D2D1_BLEND_MODE mode, PCWSTR name) {
     auto effect=winrt::make_self<CompositeEffect>();
     effect->Blend=mode;
@@ -11,9 +23,16 @@ Source blend(Source a, Source b, D2D1_BLEND_MODE mode, PCWSTR name) {
     return *effect;
 }
 wuc::CompositionSurfaceBrush weights(wuc::Compositor const& compositor,
-                                      bool companion, float amount) {
+                                      bool companion, float amount,
+                                      prismMaterial::Recipe const& recipe) {
     // Two logical pixels per texel. XAML stretches the map with the panel.
     const int w=companion?139:417, h=432;
+    wchar_t cacheKey[128];
+    const auto compositorId=static_cast<unsigned long long>(
+        reinterpret_cast<uintptr_t>(winrt::get_abi(compositor)));
+    swprintf_s(cacheKey,L"%llx:%d:%d:%d:%d",compositorId,w,
+        recipe.refraction,recipe.dispersion,recipe.corner);
+    if(auto hit=weightCache.lookup(cacheKey))return hit;
     constexpr int head=sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER);
     std::vector<BYTE> data(head+4*w*h,255);
     BITMAPFILEHEADER file{};
@@ -23,8 +42,8 @@ wuc::CompositionSurfaceBrush weights(wuc::Compositor const& compositor,
     info.biPlanes=1; info.biBitCount=32; info.biSizeImage=w*h*4;
     memcpy(data.data(),&file,sizeof(file));
     memcpy(data.data()+sizeof(file),&info,sizeof(info));
-    const float r=std::clamp(Wh_GetIntSetting(L"StartGlass.Corner"),6,24);
-    const float chroma=std::clamp(Wh_GetIntSetting(L"StartGlass.Dispersion"),0,100)*.01f;
+    const float r=float(recipe.corner);
+    const float chroma=float(recipe.dispersion)*.01f;
     for(int y=0;y<h;y++){
         float dy=r-1-2*std::min(y,h-1-y);
         for(int x=0;x<w;x++){
@@ -46,6 +65,7 @@ wuc::CompositionSurfaceBrush weights(wuc::Compositor const& compositor,
                          winrt::guid_of<decltype(stream)>(),winrt::put_abi(stream)));
     auto brush=compositor.CreateSurfaceBrush(Media::LoadedImageSurface::StartLoadFromStream(stream));
     brush.Stretch(wuc::CompositionStretch::Fill);
+    weightCache.remember(cacheKey,brush);
     return brush;
 }
 
@@ -54,7 +74,9 @@ wuc::CompositionBrush create(wuc::Compositor const& compositor,
                             GaussianBlurEffect& blur, ColorMatrixEffect& saturation,
                             CompositeEffect& final, bool companion) noexcept {
     unsigned stage=0;
-    float amount=std::clamp(Wh_GetIntSetting(L"StartGlass.Refraction"),0,100)*.01f;
+    const auto current=prismMaterial::ReadRecipe(companion?prismMaterial::Role::StartCompanion:prismMaterial::Role::StartMain);
+    const auto& recipe=current.recipe;
+    float amount=float(recipe.refraction)*.01f;
 #ifdef PRISM_PROBE
     Wh_SetIntValue(companion?L"SideLensAmount":L"MainLensAmount",int(amount*10000));
     Wh_SetIntValue(companion?L"SideLensBlur":L"MainLensBlur",int(blur.BlurAmount*100));
@@ -68,7 +90,8 @@ wuc::CompositionBrush create(wuc::Compositor const& compositor,
 #ifdef PRISM_PROBE
         const auto weightsStart=std::chrono::steady_clock::now();
 #endif
-        auto mask=weights(compositor,companion,amount);
+        auto mask=weights(compositor,companion,amount,recipe);
+        reportCache();
 #ifdef PRISM_PROBE
         const auto weightsEnd=std::chrono::steady_clock::now();
         Wh_SetIntValue(companion?L"SideLensWeightsUs":L"MainLensWeightsUs",

@@ -9,6 +9,17 @@ def text(en, zh):
     return {"en": en, "zh-CN": zh}
 
 
+MATERIAL_PRESETS = ("custom", "clear", "balanced", "rich")
+MATERIAL_OPTIONS = {
+    "Material.Preset": (
+        ("custom", "Custom (0.5.x)"),
+        ("clear", "Clear"),
+        ("balanced", "Balanced"),
+        ("rich", "Rich"),
+    ),
+}
+
+
 def glass(start=False):
     tint_hint = (
         text("45–85. A higher value can make light text easier to read.",
@@ -70,6 +81,13 @@ GROUPS = [
          text("For debugging only. Briefly rescales one icon and records its dimensions.",
               "仅供调试。会短暂缩放一个图标并记录尺寸。")),
     ]),
+    # Appended after the original twenty keys so their order and defaults stay
+    # byte-for-byte stable for existing installations and rollback tooling.
+    ("Material", text("Material finish", "材质收尾"), [
+        ("Preset", "custom", text("Glass finish preset", "玻璃材质预设"),
+         text("Custom keeps the 0.5.x appearance. Clear, Balanced and Rich are opt-in Lume-inspired finishes and never replace your stored tint, blur, corner, refraction or dispersion.",
+              "自定义保留 0.5.x 外观。通透、均衡、丰润是需主动选择的 Lume 风格收尾，不会替换已保存的底色、模糊、圆角、折射或色散数值。")),
+    ]),
 ]
 
 
@@ -88,6 +106,11 @@ def metadata():
             lines.append(f"{indent}- {key}: {str(default).lower()}")
             lines.extend(localized_lines(indent + "  ", "$name", label))
             lines.extend(localized_lines(indent + "  ", "$description", hint))
+            path = f"{group}.{key}" if group else key
+            if path in MATERIAL_OPTIONS:
+                lines.append(f"{indent}  $options:")
+                for value, label_text in MATERIAL_OPTIONS[path]:
+                    lines.append(f"{indent}  - {value}: {label_text}")
         if group:
             lines.extend(localized_lines("  ", "$name", title))
     return "\n".join(lines + ["*/", "// ==/WindhawkModSettings==", ""])
@@ -114,7 +137,11 @@ def migrate(dock, start):
                 owner = dock if key == "Dock" else start
                 default = not owner.getboolean("Mod", "Disabled", fallback=False)
             legacy = menu if group == "StartGlass" else old
-            result[path] = int(old.get(path, legacy.get(key, default)))
+            if isinstance(default, str):
+                value = str(old.get(path, legacy.get(key, default))).strip().lower()
+                result[path] = value if value in MATERIAL_PRESETS else "custom"
+            else:
+                result[path] = int(old.get(path, legacy.get(key, default)))
     return result
 
 

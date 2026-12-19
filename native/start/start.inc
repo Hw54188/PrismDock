@@ -60,13 +60,18 @@ Media::LinearGradientBrush gradient(float x,
     }
     return brush;
 }
-void panel(FE const& grid, FE const& border, FE const& shadow, double r) {
-    auto tint=BYTE((std::clamp(Wh_GetIntSetting(L"StartGlass.GlassAlpha"),45,85)*255+50)/100);
-    auto glass=winrt::make<XamlBlurBrush>(border,float(std::clamp(Wh_GetIntSetting(L"StartGlass.Blur"),0,30)),
+void panel(FE const& grid, FE const& border, FE const& shadow, double r,
+           prismMaterial::Role role, prismMaterial::Recipe const& recipe) {
+    const auto& finish=recipe.finish;
+    auto tint=BYTE((prismMaterial::TintPercent(recipe)*255+50)/100);
+    auto glass=winrt::make<XamlBlurBrush>(border,float(recipe.blur),
         Color{tint,0x18,0x33,0x4B},std::nullopt,L"",std::nullopt,1.35f,
         std::nullopt,std::nullopt,Color{255,0x34,0x49,0x5D},L"");
-    auto edge=gradient(.08f,{{0,0xEDFFFFFF},{.105,0x86FFFFFF},{.52,0x38DBF3FF},
-                             {.8,0x6499B3CC},{1,0xC7FFFFFF}});
+    auto edge=gradient(.08f,{{0,prismMaterial::FinishColor(0xEDFFFFFFu,finish,true)},
+                             {.105,prismMaterial::FinishColor(0x86FFFFFFu,finish,true)},
+                             {.52,prismMaterial::FinishColor(0x38DBF3FFu,finish,false)},
+                             {.8,prismMaterial::FinishColor(0x6499B3CCu,finish,false)},
+                             {1,prismMaterial::FinishColor(0xC7FFFFFFu,finish,true)}});
     set(border,Border::CornerRadiusProperty(),CornerRadius{r,r,r,r});
     set(border,Border::BorderBrushProperty(),edge);
     set(border,Border::BorderThicknessProperty(),Thickness{1,1,1,1});
@@ -75,7 +80,9 @@ void panel(FE const& grid, FE const& border, FE const& shadow, double r) {
     if(auto overlay=child(child(grid,L"MainContent"),L"AcrylicOverlay")){
         // Retain the native top and bottom bars with a quiet inner highlight.
         set(overlay,Border::BackgroundProperty(),gradient(.02f,
-            {{0,0x12E2F5FF},{.25,0x090D2945},{1,0x1C081D33}}));
+            {{0,prismMaterial::SheenColor(0x12E2F5FFu,finish)},
+             {.25,prismMaterial::FinishColor(0x090D2945u,finish,false)},
+             {1,prismMaterial::FinishColor(0x1C081D33u,finish,false)}}));
         set(overlay,Border::BorderBrushProperty(),Media::SolidColorBrush(Color{38,223,240,255}));
     }
 }
@@ -123,10 +130,17 @@ void apply(Window const& w,bool opening){
        main.as<Border>().Background().try_as<Media::XamlCompositionBrushBase>() &&
        (!side || side.as<Border>().Background().try_as<Media::XamlCompositionBrushBase>()))return;
     restore();
-    double radius=std::clamp(Wh_GetIntSetting(L"StartGlass.Corner"),6,24);
+    const auto mainCurrent=prismMaterial::ReadRecipe(prismMaterial::Role::StartMain);
+    prismMaterial::Report(prismMaterial::Role::StartMain,mainCurrent);
+    const double radius=double(mainCurrent.recipe.corner);
     set(root,FE::RequestedThemeProperty(),ElementTheme::Dark);
-    panel(grid,main,child(animation,L"StartDropShadow"),radius);
-    if(side)panel(phone,side,child(companion,L"RightCompanionDropShadow"),radius);
+    panel(grid,main,child(animation,L"StartDropShadow"),radius,prismMaterial::Role::StartMain,mainCurrent.recipe);
+    if(side){
+        const auto sideCurrent=prismMaterial::ReadRecipe(prismMaterial::Role::StartCompanion);
+        prismMaterial::Report(prismMaterial::Role::StartCompanion,sideCurrent);
+        panel(phone,side,child(companion,L"RightCompanionDropShadow"),double(sideCurrent.recipe.corner),
+              prismMaterial::Role::StartCompanion,sideCurrent.recipe);
+    }
     if(search){
         set(search,Border::CornerRadiusProperty(),CornerRadius{16,16,16,16});
         set(search,Border::BackgroundProperty(),gradient(.06f,{{0,0x500D263D},{1,0x3013314A}}));
@@ -220,22 +234,29 @@ LRESULT CALLBACK handle(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PT
     }
     return DefSubclassProc(h,msg,wp,lp);
 }
-void attach(HWND h,bool defer){
+bool attach(HWND h,bool defer){
     HWND expected=nullptr;
-    if(!window.compare_exchange_strong(expected,h))return;
-    if(!SetWindowSubclass(h,handle,1,0)){window=nullptr;return;}
+    if(!window.compare_exchange_strong(expected,h))return expected==h;
+    if(!SetWindowSubclass(h,handle,1,0)){window=nullptr;return false;}
     if(defer)PostMessageW(h,setupMessage(),0,0);
     else refresh();
+    return true;
 }
 void onWindowCreated(HWND h,PCWSTR cls){
     if(!enabled.load(std::memory_order_relaxed) || IS_INTRESOURCE(cls))return;
     if(!_wcsicmp(cls,L"Windows.UI.Core.CoreWindow"))attach(h,true);
 }
-void attachExisting(){
-    if(!enabled.load(std::memory_order_relaxed))return;
-    if(auto w=GetCoreWnd())RunFromWindowThread(w,[](void* arg){
-        attach(static_cast<HWND>(arg),false);
-    },w);
+bool attachExisting(){
+    if(!enabled.load(std::memory_order_relaxed))return false;
+    auto w=GetCoreWnd();
+    if(!w)return false;
+    struct Call{HWND window;bool attached=false;};
+    Call call{w};
+    const bool ran=RunFromWindowThread(w,[](void* arg){
+        auto& call=*static_cast<Call*>(arg);
+        call.attached=attach(call.window,false);
+    },&call);
+    return ran && call.attached;
 }
 void settingsChanged(){
     if(!enabled.load(std::memory_order_relaxed))return;
@@ -247,6 +268,7 @@ void uninitialize(){
     if(auto w=window.exchange(nullptr))RunFromWindowThread(w,[](void* arg){
         RemoveWindowSubclass(static_cast<HWND>(arg),handle,1);
         clear();
+        if(prism::shuttingDown.load(std::memory_order_relaxed))startLens::resetCache();
     },w);
 }
 }  // namespace prismStart

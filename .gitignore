@@ -35,3 +35,13 @@ __pycache__/
 !/native/checks/snapshot.inc
 !/native/checks/motion_test.py
 !/native/checks/settings_test.py
+!/native/checks/material_test.py
+!/native/checks/hover_bounds_test.py
+!/native/checks/chevron_test.py
+!/native/checks/taskbar_geometry_sample.py
+!/native/checks/analyze_geometry_sample.py
+!/native/checks/analyze_click_trace.py
+!/native/checks/dock_width_test.py
+!/native/checks/runtime_policy_test.py
+!/native/checks/timer_benchmark.py
+!/native/checks/analyze_tray_detail.py

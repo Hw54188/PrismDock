@@ -12,6 +12,7 @@ struct ExplorerScene {
     int animation, magnify, radius;
     int appBackground, singleLine, gridIcon;
     int glassAlpha, blur, corner, refraction, dispersion;
+    int material;
     int diagnostics, measureOnly;
     bool operator==(ExplorerScene const&) const = default;
 };
@@ -19,6 +20,7 @@ struct ExplorerScene {
 struct ShellScene {
     int quickSettings, dock;
     int glassAlpha, blur, corner, refraction, dispersion;
+    int material;
     int diagnostics, measureOnly;
     bool operator==(ShellScene const&) const = default;
 };
@@ -26,6 +28,7 @@ struct ShellScene {
 struct StartScene {
     int startMenu;
     int glassAlpha, blur, corner, refraction, dispersion;
+    int material;
     int baseline;
     bool operator==(StartScene const&) const = default;
 };
@@ -49,6 +52,7 @@ inline ExplorerScene ReadExplorerScene() {
     s.corner = Read(L"DockGlass.Corner");
     s.refraction = Read(L"DockGlass.Refraction");
     s.dispersion = Read(L"DockGlass.Dispersion");
+    s.material = static_cast<int>(prismMaterial::ReadRequested());
     s.diagnostics = Read(L"Advanced.Diagnostics");
     s.measureOnly = Read(L"MeasureOnly");
     return s;
@@ -63,6 +67,7 @@ inline ShellScene ReadShellScene() {
     s.corner = Read(L"DockGlass.Corner");
     s.refraction = Read(L"DockGlass.Refraction");
     s.dispersion = Read(L"DockGlass.Dispersion");
+    s.material = static_cast<int>(prismMaterial::ReadRequested());
     s.diagnostics = Read(L"Advanced.Diagnostics");
     s.measureOnly = Read(L"MeasureOnly");
     return s;
@@ -76,6 +81,7 @@ inline StartScene ReadStartScene() {
     s.corner = Read(L"StartGlass.Corner");
     s.refraction = Read(L"StartGlass.Refraction");
     s.dispersion = Read(L"StartGlass.Dispersion");
+    s.material = static_cast<int>(prismMaterial::ReadRequested());
     s.baseline = Read(L"Baseline");
     return s;
 }

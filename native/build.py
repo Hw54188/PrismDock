@@ -9,6 +9,7 @@ import sys
 import time
 
 import settings as unified_settings
+import material as material_policy
 
 here = Path(__file__).resolve().parent
 wh = Path(os.environ["LOCALAPPDATA"]) / "Windhawk"
@@ -64,9 +65,12 @@ def replace(find, sub):
 replace('            HRESULT hr = service->AdviseVisualTreeChange(watcher);',
         '            Wh_SetIntValue(L"ActivationError",0);\n            HRESULT hr = service->AdviseVisualTreeChange(watcher);')
 replace('struct ThemeTargetStyles {',
+        'namespace prismMaterial {\n' + material_policy.runtime_tables() +
+        part("material_runtime.inc") + '}  // namespace prismMaterial\n' +
         part("config.inc") + part("quick-settings.inc") + '\nstruct ThemeTargetStyles {')
 replace('thread_local std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows;',
-        'thread_local std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows;\n' + part("motion.inc"))
+        'thread_local std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows;\n' +
+        part("chevron.inc") + part("motion.inc"))
 replace('    switch (uMsg) {\n        case WM_PAINT:\n            ResetTaskbarWindowSurface(hWnd);', '''    if (uMsg == WM_TIMER && wParam == prism::timerId()) {
         prism::tick(hWnd);
         return 0;
@@ -75,12 +79,22 @@ replace('    switch (uMsg) {\n        case WM_PAINT:\n            ResetTaskbarWi
         case WM_PAINT:
             ResetTaskbarWindowSurface(hWnd);''')
 replace('            g_taskbarSurfaceSubclassedWindows.erase(hWnd);',
-        '            KillTimer(hWnd, prism::timerId());\n            g_taskbarSurfaceSubclassedWindows.erase(hWnd);')
+        '            prism::forgetHost(hWnd);\n            g_taskbarSurfaceSubclassedWindows.erase(hWnd);')
 replace('    g_taskbarSurfaceSubclassedWindows.insert(hWnd);',
-        '    g_taskbarSurfaceSubclassedWindows.insert(hWnd);\n    SetTimer(hWnd, prism::timerId(), 32, nullptr);')
+        '    g_taskbarSurfaceSubclassedWindows.insert(hWnd);\n    prism::requestFrame(hWnd);')
 replace("    // The app's resources can be reset during initialization, even after the",
         '''    prism::observe(elementId,element);
     // The app's resources can be reset during initialization, even after the''')
+replace('winrt::Windows::Foundation::IInspectable SetOrClearValue(',
+        '''namespace prism {
+void setHighlightOwner(DependencyObject const& element, wf::IInspectable const& value, bool styleValue);
+}
+
+winrt::Windows::Foundation::IInspectable SetOrClearValue(''')
+replace('        property == Shapes::Shape::FillProperty()) {\n        auto it = std::find_if(g_delayedBackgroundFillSet.begin(),',
+        '''        property == Shapes::Shape::FillProperty()) {
+        prism::setHighlightOwner(elementDo, value, styleValue);
+        auto it = std::find_if(g_delayedBackgroundFillSet.begin(),''')
 replace('void CleanupCustomizations(ElementId elementId) {',
         'void CleanupCustomizations(ElementId elementId) {\n    prism::forget(elementId);')
 replace('void UninitializeForCurrentThread() {',
@@ -89,6 +103,7 @@ replace('    if (!g_settings.clickThroughTaskbar) {\n        return;\n    }\n\n 
         '    auto source = inspectable.try_as<wuxh::DesktopWindowXamlSource>();')
 replace('    wuc::Compositor m_compositor;', '''    bool m_prismMain = false;
     bool m_prismPanel = false;
+    bool m_prismPreview = false;
     bool m_companion = false;
     wuc::Compositor m_compositor;''')
 replace('    auto createProxy = [&](winrt::hstring const& themeResourceKey)', '''    try {
@@ -97,6 +112,16 @@ replace('    auto createProxy = [&](winrt::hstring const& themeResourceKey)', ''
         m_prismMain=parent && winrt::get_class_name(parent)==L"Taskbar.TaskbarBackground";
         m_prismPanel=quickSettings::shellHost && fe && fe.Name()==L"ControlCenterRegion";
         m_companion=parentFe && parentFe.Name()==L"CompanionRoot";
+        DependencyObject node=element;
+        for(int depth=0;depth<4 && node;++depth){
+            auto named=node.try_as<FrameworkElement>();
+            if(named && named.Name()==L"HoverFlyoutBackgroundControl"){
+                m_prismPreview=true;
+                if(Wh_GetIntSetting(L"Advanced.Diagnostics"))Wh_SetIntValue(L"PreviewGlassAttached",1);
+                break;
+            }
+            node=Media::VisualTreeHelper::GetParent(node);
+        }
     }catch(...){}
     auto createProxy = [&](winrt::hstring const& themeResourceKey)''')
 # Blend and Composite expose the same single UINT32 Mode property.
@@ -116,11 +141,12 @@ replace("        auto satMatrix = ", "        satMatrix = ")
 replace("    auto factory = m_compositor.CreateEffectFactory(*compositeEffect);", '''#ifdef PRISM_PROBE
     if(prismConfig::host==prismConfig::Host::ShellHost)Wh_SetStringValue(L"QuickBrush",m_prismPanel?L"panel":L"other");
 #endif
-    if(m_prismMain || m_prismPanel){
-        int amount=Wh_GetIntSetting(L"DockGlass.Refraction");
+    if(m_prismMain || m_prismPanel || m_prismPreview){
+        const auto lensRole=m_prismPanel?prismMaterial::Role::QuickSettings:m_prismPreview?prismMaterial::Role::Preview:prismMaterial::Role::Dock;
+        int amount=prismMaterial::ReadRecipe(lensRole).recipe.refraction;
         if(amount>0){
-            if(auto lens=prismLens::create(m_compositor,backdropBrush,topOfStack,*floodEffect,amount,m_prismPanel))return lens;
-        }else prismLens::record(L"Active=0 Disabled=1",m_prismPanel);
+            if(auto lens=prismLens::create(m_compositor,backdropBrush,topOfStack,*floodEffect,lensRole))return lens;
+        }else prismLens::record(L"Active=0 Disabled=1",lensRole);
     }
 #ifdef PRISM_PROBE
     if(prismConfig::host==prismConfig::Host::StartMenu){
@@ -169,9 +195,11 @@ replace('            if (_wcsicmp(szClassName, L"XamlExplorerHostIslandWindow") 
 
 if capture:
     replace('const bool inside=enabled && inHost;', 'const bool inside=enabled && inHost && snapshot::d.shot>1;')
-    replace("namespace prism {", "#include <winrt/Windows.UI.Xaml.Media.Imaging.h>\nnamespace prism {")
+    replace("namespace prism {\nusing F=FrameworkElement;",
+            "#include <winrt/Windows.UI.Xaml.Media.Imaging.h>\nnamespace prism {\nusing F=FrameworkElement;")
     replace('void tick(HWND h) noexcept {', part('checks/snapshot.inc') + part('checks/desktop.inc') + '\nvoid tick(HWND h) noexcept {')
-    replace('        updateDesktop(h,screen,pt,inHost);', '        if(!snapshot::d.desktop)updateDesktop(h,screen,pt,inHost);')
+    replace('bool desktopPending=updateDesktop(h,screen,pt,inHost);',
+            'bool desktopPending=!snapshot::d.desktop && updateDesktop(h,screen,pt,inHost);')
     replace('        if(debug && sample.phase){', '        if(report)desktopTest::check();\n        if(debug && sample.phase){')
     replace('        bool report=debug', '        if(debug && now>=ready) snapshot::process(now);\n        bool report=debug')
     replace('void stop() noexcept {', 'namespace snapshot {void reset() noexcept;}\nvoid stop() noexcept {\n    snapshot::reset();')

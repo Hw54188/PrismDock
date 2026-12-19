@@ -2,6 +2,7 @@ namespace prism {
 using F=FrameworkElement;
 using V=Media::VisualTreeHelper;
 using Rect=wf::Rect;
+std::atomic<bool> shuttingDown{false};
 
 bool Allowed() {
     OSVERSIONINFOW version{sizeof(version)};
@@ -37,7 +38,21 @@ struct Node {
     std::chrono::steady_clock::time_point stamp{};
     bool lit=false;
     double desktopLight=0;
+    int desktopTarget=0;
+    double writtenScale=1,writtenOffset=0;
+    HWND cachedIsland=nullptr;
+    winrt::weak_ref<XamlRoot> cachedRoot;
+    uint64_t boxRevision=0;
+    Rect cachedBox{};
+    bool boxValid=false;
+    FrameworkElement::LayoutUpdated_revoker layoutRevoker{};
+    std::unique_ptr<prismChevron::Alignment> chevron;
     void release() noexcept {
+        if(chevron)try{
+            layoutRevoker.revoke();
+            chevron->restore(weak.get());
+            chevron.reset();
+        }catch(...){}
         if(transform) try {
             if(auto e=weak.get();e && e.RenderTransform()==transform){
                 if(unset)e.ClearValue(UIElement::RenderTransformProperty());
@@ -45,18 +60,239 @@ struct Node {
             }
         } catch(...) {}
         transform=nullptr;previous=nullptr;scale=1;offset=0;zoomSpeed=offsetSpeed=0;stamp={};
+        writtenScale=1;writtenOffset=0;
     }
 };
 thread_local std::unordered_map<ElementId,std::shared_ptr<Node>> nodes;
+bool belongsToHost(Node& n,XamlRoot const& root,HWND h){
+    if(!n.cachedIsland || !IsWindow(n.cachedIsland) || n.cachedRoot.get()!=root){
+        n.cachedIsland=ResolveClickThroughIslandHwnd(root);
+        n.cachedRoot=winrt::make_weak(root);
+    }
+    return n.cachedIsland ? GetAncestor(n.cachedIsland,GA_ROOT)==h
+                          : g_taskbarSurfaceSubclassedWindows.size()==1;
+}
+// Explicit highlight ownership: only rectangles registered when our own
+// style write applies the moving gradient may be driven, and they carry their
+// finish instead of being recognized by a hard-coded alpha in tick().
+struct HighlightOwner {
+    winrt::weak_ref<Shapes::Rectangle> element;
+    prismMaterial::Finish finish{};
+};
+thread_local std::vector<HighlightOwner> highlightOwners;
+thread_local uint64_t highlightSeen=0,highlightRejected=0;
+thread_local uint64_t highlightClaims=0,highlightReleases=0;
+thread_local uint64_t highlightCalls=0,highlightBadBrush=0,highlightBadAlpha=0;
+HighlightOwner* highlightOwnerFor(Shapes::Rectangle const& rect) noexcept {
+    for(auto& owner:highlightOwners)try{
+        auto element=owner.element.get();
+        if(element && element==rect)return &owner;
+    }catch(...){}
+    return nullptr;
+}
+size_t liveHighlightOwners() noexcept {
+    size_t count=0;
+    for(auto& owner:highlightOwners)try{if(owner.element.get())++count;}catch(...){}
+    return count;
+}
+void setHighlightOwner(DependencyObject const& elementDo,wf::IInspectable const& value,bool styleValue){
+    try{
+        auto rect=elementDo.try_as<Shapes::Rectangle>();
+        if(!rect)return;
+        ++highlightCalls;
+        size_t found=highlightOwners.size();
+        for(size_t i=0;i<highlightOwners.size();++i){
+            auto element=highlightOwners[i].element.get();
+            if(element==rect){found=i;break;}
+        }
+        const auto current=prismMaterial::ReadRecipe(prismMaterial::Role::Dock);
+        const auto& finish=current.recipe.finish;
+        auto brush=(styleValue && value && value!=DependencyProperty::UnsetValue())
+            ?value.try_as<Media::LinearGradientBrush>():nullptr;
+        bool claim=false;
+        if(brush && brush.GradientStops().Size()==3 &&
+           brush.GradientStops().GetAt(1).Color().A==BYTE(finish.pointerAlpha))claim=true;
+        if(claim){
+            HighlightOwner owner{winrt::make_weak(rect),finish};
+            if(found<highlightOwners.size())highlightOwners[found]=owner;
+            else highlightOwners.push_back(owner);
+            ++highlightClaims;
+            return;
+        }
+        if(found==highlightOwners.size())return;
+        if(!brush || brush.GradientStops().Size()!=3)++highlightBadBrush;
+        else ++highlightBadAlpha;
+        highlightOwners.erase(highlightOwners.begin()+found);
+        ++highlightReleases;
+        // Restore the inactive off-surface position immediately; the Styler
+        // restores its own original brush value separately.
+        if(brush && brush.GradientStops().Size()==3){
+            brush.StartPoint({-2,0});brush.EndPoint({-1,0});
+        }
+        for(auto& [id,n]:nodes)try{
+            if(n->kind==L"glare" && n->weak.get()==rect)n->lit=false;
+        }catch(...){}
+    }catch(...){}
+}
 thread_local bool debug=false, busy=false, enabled=true;
 thread_local int radius=96, peak=130;
 thread_local ULONGLONG ready=0, lastReport=0;
-thread_local HWND fastWindow=nullptr;
+thread_local HWND settledHost=nullptr;
+thread_local uint64_t settledRevision=0;
+thread_local ULONGLONG reflowUntil=0;
 thread_local POINT lastCursor{-1,-1};
 thread_local bool settled=false;
 thread_local bool recorded=false;
+thread_local HHOOK mouseWakeHook=nullptr;
+thread_local bool mouseWakeTried=false;
+thread_local std::unordered_set<HWND> fastTimerHosts;
+thread_local uint64_t motionTicks=0,motionFast=0,motionSlow=0,motionKill=0,motionWakes=0,motionButtons=0;
+#ifdef PRISM_PROBE
+thread_local ULONGLONG lastButtonTick=0;
+thread_local int lastButtonMessage=0;
+thread_local POINT lastButtonPoint{};
+thread_local std::wstring lastTrayDetail;
+thread_local std::wstring lastChevronProbe;
+Rect bounds(F const& e, UIElement const& root);
+std::wstring probeBrush(Media::Brush const& b){
+    if(!b)return L"null";
+    if(auto s=b.try_as<Media::SolidColorBrush>()){
+        auto c=s.Color();wchar_t out[48];
+        swprintf_s(out,L"#%02X%02X%02X%02X/%.3f",c.A,c.R,c.G,c.B,(double)s.Opacity());
+        return out;
+    }
+    return std::wstring(L"type=")+winrt::get_class_name(b).c_str();
+}
+void probeChevron(ULONGLONG now) noexcept{
+    try{
+        std::wstring out;
+        POINT pt{};GetCursorPos(&pt);
+        wchar_t head[96];swprintf_s(head,L"Now=%llu Cursor=%ld,%ld ",(unsigned long long)now,pt.x,pt.y);
+        out=head;
+        for(auto const& [id,n]:nodes)if(n->kind==L"chevron"){
+            auto e=n->weak.get();if(!e)continue;
+            auto xr=e.XamlRoot();if(!xr||!xr.Content())continue;
+            auto r=bounds(e,xr.Content());
+            Rect background{},glyph{};
+            wchar_t row[200];
+            swprintf_s(row,L"view=%.1f,%.1f,%.1f,%.1f vis=%d op=%.3f ",(double)r.X,(double)r.Y,(double)r.Width,(double)r.Height,int(e.Visibility()),(double)e.Opacity());
+            out+=row;
+            auto walk=[&](auto&& self,FrameworkElement const& node,int depth)->void{
+                if(depth>7)return;
+                auto name=node.Name();
+                if(name==L"InnerTextBlock"){
+                    auto text=node.try_as<Controls::TextBlock>();
+                    if(text && text.Text()==L"\uED14" && text.ActualWidth()>0)
+                        glyph=bounds(node,xr.Content());
+                }
+                if(name==L"ContainerGrid"||name==L"BackgroundBorder"||name==L"ContentGrid"||name==L"ContentPresenter"){
+                    auto rb=bounds(node,xr.Content());
+                    if(name==L"BackgroundBorder")background=rb;
+                    auto control=node.try_as<Controls::Control>();
+                    auto panel=node.try_as<Controls::Panel>();
+                    auto border=node.try_as<Controls::Border>();
+                    wchar_t info[360];
+                    swprintf_s(info,L"%s#%s(%.1f,%.1f,%.1f,%.1f v=%d op=%.3f",winrt::get_class_name(node).c_str(),name.c_str(),
+                        (double)rb.X,(double)rb.Y,(double)rb.Width,(double)rb.Height,int(node.Visibility()),(double)node.Opacity());
+                    out+=info;
+                    if(panel){out+=L" bg="+probeBrush(panel.Background());}
+                    if(border){out+=L" bb="+probeBrush(border.Background())+L" border="+probeBrush(border.BorderBrush());}
+                    if(control){out+=L" focus="+std::to_wstring((int)control.FocusState());}
+                    out+=L") ";
+                }
+                if(name==L"ContainerGrid"){
+                    try{
+                        auto groups=VisualStateManager::GetVisualStateGroups(node);
+                        if(groups)for(uint32_t i=0;i<groups.Size();++i){
+                            auto g=groups.GetAt(i);auto s=g.CurrentState();
+                            out+=L"vs["+std::wstring(g.Name().c_str())+L"="+(s?std::wstring(s.Name().c_str()):L"-")+L"] ";
+                        }
+                    }catch(...){out+=L"vsError ";}
+                }
+                int count=V::GetChildrenCount(node);
+                for(int i=0;i<count&&i<24;++i){
+                    auto child=V::GetChild(node,i).try_as<FrameworkElement>();
+                    if(child)self(self,child,depth+1);
+                }
+            };
+            walk(walk,e,0);
+            if(background.Width>0 && glyph.Width>0){
+                swprintf_s(row,L"GridDelta=%.2f,%.2f ",
+                    glyph.X+glyph.Width/2-(background.X+background.Width/2),
+                    glyph.Y+glyph.Height/2-(background.Y+background.Height/2));
+                out+=row;
+            }
+            out+=L" | ";
+        }
+        if(out!=lastChevronProbe){
+            lastChevronProbe=out;
+            Wh_SetStringValue(L"TrayChevron",out.c_str());
+        }
+    }catch(...){}
+}
+#endif
+thread_local uint64_t geoReads=0,geoHits=0;
+thread_local ULONGLONG motionPerfStart=0;
 thread_local uint64_t anchorCalls=0,anchorComputes=0,anchorHits=0;
 thread_local ULONGLONG anchorPerfStart=0,lastAnchorPerf=0;
+// SetTimer replaces the deadline of an existing timer. Coalesce mouse packets
+// until the first frame, including the wake from a slow guard timer.
+void requestFrame(HWND h) noexcept {
+    if(fastTimerHosts.contains(h))return;
+    if(SetTimer(h,timerId(),USER_TIMER_MINIMUM,nullptr)){
+        try{fastTimerHosts.insert(h);}catch(...){}
+    }
+}
+LRESULT CALLBACK mouseWakeProc(int code,WPARAM message,LPARAM data){
+    if(code>=0 && (message==WM_MOUSEMOVE || message==WM_LBUTTONDOWN ||
+       message==WM_LBUTTONUP || message==WM_RBUTTONDOWN || message==WM_RBUTTONUP ||
+       message==WM_MBUTTONDOWN || message==WM_MBUTTONUP || message==WM_MOUSEWHEEL)){
+        ++motionWakes;
+        if(message==WM_LBUTTONDOWN || message==WM_RBUTTONDOWN || message==WM_MBUTTONDOWN ||
+           message==WM_LBUTTONUP || message==WM_RBUTTONUP || message==WM_MBUTTONUP){
+            ++motionButtons;
+            // Native button transforms continue after the click, even if
+            // neither LayoutUpdated nor another pointer move is delivered.
+            reflowUntil=GetTickCount64()+300;
+#ifdef PRISM_PROBE
+            lastButtonTick=GetTickCount64();lastButtonMessage=(int)message;
+            GetCursorPos(&lastButtonPoint);
+#endif
+        }
+        for(auto host:g_taskbarSurfaceSubclassedWindows)requestFrame(host);
+    }
+    return CallNextHookEx(nullptr,code,message,data);
+}
+void ensureMouseWakeHook(){
+    if(mouseWakeTried)return;
+    mouseWakeTried=true;
+    mouseWakeHook=SetWindowsHookExW(WH_MOUSE,mouseWakeProc,nullptr,GetCurrentThreadId());
+}
+bool needsGuard(HWND h) noexcept {
+    if(quickSettings::Enabled() || g_taskbarSurfaceSubclassedWindows.size()>1)return true;
+    MONITORINFO info{sizeof(info)};
+    RECT bar{};
+    if(!GetWindowRect(h,&bar) ||
+       !GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&info))return true;
+    const RECT& w=info.rcWork;const RECT& m=info.rcMonitor;
+    // Auto-hide leaves the work area at the screen edge. An OS reveal can make
+    // the taskbar visible without a mouse message delivered to its window.
+    if(bar.right-bar.left>bar.bottom-bar.top)
+        return bar.top-m.top<m.bottom-bar.bottom ? w.top<=m.top : w.bottom>=m.bottom;
+    return bar.left-m.left<m.right-bar.right ? w.left<=m.left : w.right>=m.right;
+}
+void schedule(HWND h,bool fast,bool retained) noexcept {
+    if(fast){
+        requestFrame(h);
+        ++motionFast;
+        return;
+    }
+    fastTimerHosts.erase(h);
+    // The next move may be delivered to a different process after exit.
+    if(retained || !mouseWakeHook){SetTimer(h,timerId(),32,nullptr);++motionSlow;}
+    else if(debug || needsGuard(h)){SetTimer(h,timerId(),500,nullptr);++motionSlow;}
+    else {KillTimer(h,timerId());++motionKill;}
+}
 struct AnchorCache {
     winrt::weak_ref<F> button;
     FrameworkElement::LayoutUpdated_revoker layoutRevoker{};
@@ -70,7 +306,15 @@ struct AnchorCache {
     bool found=false;
 };
 thread_local std::unordered_map<HWND,AnchorCache> anchorCache;
+void forgetHost(HWND h) noexcept {
+    KillTimer(h,timerId());
+    fastTimerHosts.erase(h);
+    anchorCache.erase(h);
+    if(settledHost==h){settledHost=nullptr;settled=false;}
+}
 thread_local uint64_t anchorRevision=1;
+thread_local uint64_t geometryRevision=1;
+F buttonFor(F e);
 // Diagnostic mode only. A layout transform can be read back reliably only
 // after the compositor has processed a frame.
 struct Sample {
@@ -112,17 +356,22 @@ void observe(ElementId id, F const& e) noexcept {
         if(nodes.contains(id)) return;
         auto cls=winrt::get_class_name(e);
         std::wstring kind;
+        Controls::Grid chevronGrid{nullptr};
         if(cls==L"Taskbar.TaskListButton"){if(!debug)return;kind=L"button";}
         else if(cls==L"Taskbar.TaskbarFrame"){if(!debug)return;kind=L"frame";}
-        else if(cls==L"SystemTray.SystemTrayFrame"){if(!debug)return;kind=L"tray";}
+        // Needed in release too: the hover bound uses the live tray edge to
+        // avoid painting a magnified app icon into a transient native overlap.
+        else if(cls==L"SystemTray.SystemTrayFrame"){kind=L"tray";}
         else if(cls==L"SystemTray.ChevronIconView"){if(!debug)return;kind=L"chevron";}
         else if(cls==L"SystemTray.OmniButton"){
             if(e.Name()!=L"ControlCenterButton")return;
             kind=L"quickSettings";
         }
         else if(cls==L"Taskbar.TaskbarBackground"){
-            if(!debug||e.Name()!=L"BackgroundControl")return;
-            kind=L"surface";
+            auto name=e.Name();
+            if(name==L"HoverFlyoutBackgroundControl")kind=L"preview";
+            else if(debug && name==L"BackgroundControl")kind=L"surface";
+            else return;
         }
         else if(cls==L"SystemTray.Stack"){
             if(!debug||e.Name()!=L"ShowDesktopStack")return;
@@ -133,7 +382,12 @@ void observe(ElementId id, F const& e) noexcept {
         else {
             // Names are read once and only for classes which still need them.
             auto name=e.Name();
-            if(name==L"BackgroundFill"){
+            if(name==L"InnerTextBlock" && e.try_as<Controls::TextBlock>()){
+                chevronGrid=prismChevron::containerFor(e);
+                if(!chevronGrid || !Wh_GetIntSetting(L"Layout.GridIcon") ||
+                   Wh_GetIntSetting(L"MeasureOnly"))return;
+                kind=L"chevronGlyph";
+            }else if(name==L"BackgroundFill"){
                 if(!e.try_as<Shapes::Rectangle>())return;
                 kind=L"glare";
             }else if(name==L"ShowDesktopPipe")kind=L"pipe";
@@ -149,22 +403,51 @@ void observe(ElementId id, F const& e) noexcept {
             }else return;
         }
         auto n=std::make_shared<Node>(); n->weak=winrt::make_weak(e); n->kind=std::move(kind);
+        if(chevronGrid){
+            n->chevron=std::make_unique<prismChevron::Alignment>(chevronGrid);
+            n->layoutRevoker=e.LayoutUpdated(winrt::auto_revoke,
+                [weak=std::weak_ptr<Node>(n)](auto&&,auto&&) noexcept {
+                    try{
+                        auto node=weak.lock();
+                        if(node && node->chevron)
+                            if(auto glyph=node->weak.get())node->chevron->update(glyph);
+                    }catch(...){}
+                });
+        }
         nodes.emplace(id,n);settled=false;
+        ++geometryRevision;
         if(n->kind==L"quickSettings")++anchorRevision;
+        if(n->kind==L"image")try{
+            if(auto b=buttonFor(e))n->layoutRevoker=b.LayoutUpdated(winrt::auto_revoke,
+                [](auto&&,auto&&){++geometryRevision;});
+        }catch(...){}
     }catch(...){}
 }
 void forget(ElementId id) noexcept {
     auto i=nodes.find(id); if(i==nodes.end())return;
     bool anchor=i->second->kind==L"quickSettings";
+    if(debug && i->second->kind==L"preview")Wh_SetStringValue(L"PreviewGeometry",L"Removed");
     auto n=i->second;nodes.erase(i);n->release();
+    ++geometryRevision;
     if(anchor)++anchorRevision;
 }
-void clearQuickSettingsAnchors() noexcept {
+void refreshQuickSettingsAnchors() noexcept {
+    ++anchorRevision;
     for(auto h:g_taskbarSurfaceSubclassedWindows){
-        quickSettings::ClearAnchor(h);
+        if(quickSettings::Enabled())requestFrame(h);
+        else quickSettings::ClearAnchor(h);
     }
 }
 void stop() noexcept {
+    if(shuttingDown.load(std::memory_order_relaxed)){
+        prismLens::resetCache();
+        startLens::resetCache();
+    }
+    if(mouseWakeHook){UnhookWindowsHookEx(mouseWakeHook);mouseWakeHook=nullptr;}
+    mouseWakeTried=false;
+    fastTimerHosts.clear();
+    motionTicks=motionFast=motionSlow=motionKill=motionWakes=motionButtons=0;motionPerfStart=0;
+    geoReads=geoHits=0; ++geometryRevision;
     for(auto h:g_taskbarSurfaceSubclassedWindows){
         KillTimer(h,timerId());
         quickSettings::ClearAnchor(h);
@@ -174,9 +457,15 @@ void stop() noexcept {
     }
     anchorCache.clear();
     ++anchorRevision;
+    highlightOwners.clear();highlightSeen=highlightRejected=highlightClaims=highlightReleases=0;
+    highlightCalls=highlightBadBrush=highlightBadAlpha=0;
     auto old=std::move(nodes);
     for(auto& [id,n]:old)n->release();
-    ResetThreadLocal(nodes);sample={};ready=lastReport=0;fastWindow=nullptr;settled=false;recorded=false;
+    ResetThreadLocal(nodes);sample={};ready=lastReport=reflowUntil=0;
+    settledHost=nullptr;settled=false;recorded=false;
+#ifdef PRISM_PROBE
+    lastTrayDetail.clear();
+#endif
     anchorCalls=anchorComputes=anchorHits=0;anchorPerfStart=lastAnchorPerf=0;
 }
 F parent(F const& e){
@@ -219,8 +508,6 @@ void updateQuickSettingsAnchor(HWND taskbar) {
         now-cache.computedAt>=refreshMs;
     if(!changed){
         ++anchorHits;
-        if(cache.found)quickSettings::PublishAnchor(taskbar,cache.point);
-        else quickSettings::ClearAnchor(taskbar);
         return;
     }
     ++anchorComputes;
@@ -233,27 +520,27 @@ void updateQuickSettingsAnchor(HWND taskbar) {
     cache.visible=false;
     cache.found=false;
     cache.island=nullptr;
+    cache.button={};
     cache.point={};
     for (const auto& [id, node] : nodes) {
         if (node->kind != L"quickSettings") continue;
         auto button = node->weak.get();
         if (!button) continue;
-        cache.button=winrt::make_weak(button);
-        bool buttonVisible=false;
-        try{buttonVisible=button.Visibility()==Visibility::Visible;}catch(...){}
-        if(!buttonVisible)continue;
-        cache.visible=true;
-        try{
-            cache.layoutRevoker=button.LayoutUpdated(winrt::auto_revoke,
-                [](auto&&,auto&&){++anchorRevision;});
-        }catch(...){}
         try{
             auto root = button.XamlRoot();
             if (!root || !root.Content()) continue;
             auto island = ResolveClickThroughIslandHwnd(root);
             if (!island || GetAncestor(island, GA_ROOT) != taskbar) continue;
+            cache.button=winrt::make_weak(button);
+            cache.visible=button.Visibility()==Visibility::Visible;
+            if(!cache.visible)continue;
+            try{
+                cache.layoutRevoker=button.LayoutUpdated(winrt::auto_revoke,
+                    [](auto&&,auto&&){++anchorRevision;++geometryRevision;});
+            }catch(...){}
             const auto box = bounds(button, root.Content());
-            const double scale = root.RasterizationScale();
+            const double scale = island && GetDpiForWindow(island)
+                ? GetDpiForWindow(island) / 96.0 : root.RasterizationScale();
             if (!(box.Width > 0 && box.Height > 0 && scale > 0) ||
                 !std::isfinite(box.X) || !std::isfinite(box.Y)) continue;
             POINT point{std::lround((box.X + box.Width / 2) * scale),
@@ -298,8 +585,13 @@ bool animate(Node& n,F const& e,double target,double shift) {
     smoothMotion(n.scale,n.zoomSpeed,target,dt,omega,.0008);
     smoothMotion(n.offset,n.offsetSpeed,shift,dt,omega,.015);
     if(n.scale==1 && n.offset==0){n.release();return false;}
-    n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
-    n.transform.TranslateX(n.offset);
+    if(n.scale!=n.writtenScale){
+        n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
+        n.writtenScale=n.scale;
+    }
+    if(n.offset!=n.writtenOffset){
+        n.transform.TranslateX(n.offset);n.writtenOffset=n.offset;
+    }
     return true;
 }
 // The light shares the native end cap's bounds. Keep the input grid
@@ -326,14 +618,13 @@ int desktopState(Rect const& r,double x,double y,bool pressed){
     if(x<r.X || x>=r.X+r.Width || y<r.Y || y>=r.Y+r.Height)return 0;
     return pressed?2:1;
 }
-void updateDesktop(HWND h,RECT screen,POINT pt,bool inHost){
+bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost){
+    bool pending=false;
     for(auto const& [id,n]:nodes){
         if(n->kind!=L"pipe"||(!inHost && !n->desktopLight))continue;
         auto f=n->weak.get();if(!f)continue;
         auto xr=f.XamlRoot();if(!xr||!xr.Content())continue;
-        auto island=ResolveClickThroughIslandHwnd(xr);
-        if(island && GetAncestor(island,GA_ROOT)!=h)continue;
-        if(!island && g_taskbarSurfaceSubclassedWindows.size()>1)continue;
+        if(!belongsToHost(*n,xr,h))continue;
         int next=0;
         if(inHost){
             auto grid=parent(f);if(!grid)continue;
@@ -347,6 +638,7 @@ void updateDesktop(HWND h,RECT screen,POINT pt,bool inHost){
             }
         }
         double target=lightTarget(next),level=n->desktopLight;
+        n->desktopTarget=next;
         if(level==0 && !next)continue;
         auto now=std::chrono::steady_clock::now();
         double elapsed=std::chrono::duration<double>(now-n->stamp).count();
@@ -357,15 +649,53 @@ void updateDesktop(HWND h,RECT screen,POINT pt,bool inHost){
             level+=(target-level)*(1-std::exp(-dt*(target>level?31.:20.)));
             if(std::abs(target-level)<.006)level=target;
         }
-        if(paintDesktop(f,level))n->desktopLight=level;
+        if(!paintDesktop(f,level)){n->desktopLight=0;continue;}
+        n->desktopLight=level;
+        if(level!=target)pending=true;
     }
+    return pending;
+}
+bool hasVisuals(HWND h) noexcept {
+    for(auto const& [id,n]:nodes){
+        if(!n->lit && !n->transform && n->desktopLight<=0)continue;
+        if(!n->cachedIsland || GetAncestor(n->cachedIsland,GA_ROOT)==h)return true;
+    }
+    return false;
 }
 void tick(HWND h) noexcept {
     if(!g_initializedForThread||busy||!g_taskbarSurfaceSubclassedWindows.contains(h))return;
+    ++motionTicks;
     busy=true;
     struct Guard{~Guard(){busy=false;}} guard;
     try {
         const auto now=GetTickCount64();
+#ifdef PRISM_PROBE
+        if(debug)probeChevron(now);
+#endif
+        if(debug){
+            if(!motionPerfStart)motionPerfStart=now;
+            if(now-motionPerfStart>=1000){
+                wchar_t perf[180];
+                swprintf_s(perf,L"Ticks=%llu Fast=%llu Slow=%llu Kill=%llu MouseWakes=%llu Buttons=%llu Hook=%d",
+                    (unsigned long long)motionTicks,(unsigned long long)motionFast,
+                    (unsigned long long)motionSlow,(unsigned long long)motionKill,
+                    (unsigned long long)motionWakes,(unsigned long long)motionButtons,mouseWakeHook?1:0);
+                Wh_SetStringValue(L"MotionPerf",perf);
+                motionTicks=motionFast=motionSlow=motionKill=motionWakes=motionButtons=0;motionPerfStart=now;
+                swprintf_s(perf,L"GeoReads=%llu GeoHits=%llu Revision=%llu",
+                    (unsigned long long)geoReads,(unsigned long long)geoHits,
+                    (unsigned long long)geometryRevision);
+                Wh_SetStringValue(L"SurfacePerf",perf);
+                swprintf_s(perf,L"Owned=%zu Seen=%llu Rejected=%llu Claims=%llu Releases=%llu Calls=%llu BadBrush=%llu BadAlpha=%llu",
+                    liveHighlightOwners(),(unsigned long long)highlightSeen,
+                    (unsigned long long)highlightRejected,(unsigned long long)highlightClaims,
+                    (unsigned long long)highlightReleases,(unsigned long long)highlightCalls,
+                    (unsigned long long)highlightBadBrush,(unsigned long long)highlightBadAlpha);
+                Wh_SetStringValue(L"HighlightOwnership",perf);
+                highlightSeen=highlightRejected=0;
+                geoReads=geoHits=0;
+            }
+        }
         if(!ready)ready=now+850;
         RECT screen{};POINT pt{};
         if(!GetWindowRect(h,&screen))return;
@@ -387,7 +717,7 @@ void tick(HWND h) noexcept {
             GetCursorPos(&pt) && PtInRect(&screen,pt) &&
             MonitorFromPoint(pt,MONITOR_DEFAULTTONULL)==MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST) &&
             screen.right-screen.left>screen.bottom-screen.top;
-        updateDesktop(h,screen,pt,inHost);
+        bool desktopPending=updateDesktop(h,screen,pt,inHost);
         const bool inside=enabled && inHost;
         bool report=debug && now>=ready && lastReport==0 && (!inside || now-ready>=3000);
         if(debug && sample.phase){
@@ -416,47 +746,86 @@ void tick(HWND h) noexcept {
             }
             sample={};
         }
-        if(!inside && !report && std::none_of(nodes.begin(),nodes.end(),
-            [](auto const& p){return p.second->lit||bool(p.second->transform);})){
-            if(fastWindow==h){SetTimer(h,timerId(),32,nullptr);fastWindow=nullptr;settled=false;}
+        ensureMouseWakeHook();
+        if(!inside && !report && !desktopPending && !hasVisuals(h)){
+            schedule(h,false,false);
             return;
         }
-        if(inside && fastWindow!=h){
-            if(fastWindow && g_taskbarSurfaceSubclassedWindows.contains(fastWindow))SetTimer(fastWindow,timerId(),32,nullptr);
-            SetTimer(h,timerId(),USER_TIMER_MINIMUM,nullptr);fastWindow=h;settled=false;
+        // Discard transient boxes once, after the shell's animation settles.
+        if(reflowUntil && now>=reflowUntil){reflowUntil=0;++geometryRevision;}
+        const bool tracking=inside && peak>100 && reflowUntil!=0;
+        if(inside && !report && !tracking && settled && settledHost==h &&
+           settledRevision==geometryRevision && lastCursor.x==pt.x && lastCursor.y==pt.y
+#ifdef PRISM_PROBE
+           && !debug
+#endif
+        ){
+            schedule(h,desktopPending,hasVisuals(h));
+            return;
         }
-        if(inside && !report && settled && lastCursor.x==pt.x && lastCursor.y==pt.y)return;
-        if(inside){lastCursor=pt;settled=true;}else if(fastWindow==h)settled=false;
+        if(inside){
+            lastCursor=pt;settledHost=h;settledRevision=geometryRevision;
+            settled=!tracking;
+        }else if(settledHost==h)settled=false;
         std::vector<std::shared_ptr<Node>> copy;
         copy.reserve(nodes.size());
         for(auto& [id,n]:nodes)copy.push_back(n);
         std::wstring layout;
         int count=0;
+        bool iconPending=false;
         Probe probe;
+        const double dpi=(double)GetDpiForWindow(h)/96.0;
+        double trayLeft=0;bool trayKnown=false;
+        for(auto const& item:copy)if(item->kind==L"tray")try{
+            auto e=item->weak.get();if(!e)continue;
+            auto xr=e.XamlRoot();if(!xr||!xr.Content())continue;
+            if(!belongsToHost(*item,xr,h) || e.Visibility()!=Visibility::Visible)continue;
+            auto box=bounds(e,xr.Content());
+            if(box.Width>0&&box.X>0){trayLeft=box.X;trayKnown=true;break;}
+        }catch(...){}
         for(auto const& item:copy)try{
             auto& n=*item;
-            if(!report && n.kind!=L"image" && n.kind!=L"glare")continue;
+            if(!report && n.kind!=L"image" && n.kind!=L"glare" && !(debug && n.kind==L"preview"))continue;
             auto e=n.weak.get();
             if(!e){n.release();continue;}
             auto xr=e.XamlRoot();if(!xr){n.release();continue;}
             auto content=xr.Content();if(!content)continue;
-            auto island=ResolveClickThroughIslandHwnd(xr);
-            if(island && GetAncestor(island,GA_ROOT)!=h)continue;
-            if(!island && g_taskbarSurfaceSubclassedWindows.size()>1)continue;
-            const double dpi=(double)GetDpiForWindow(h)/96.0;
+            if(!belongsToHost(n,xr,h))continue;
+            if(n.kind==L"preview"){
+                if(debug)try{
+                    auto r=bounds(e,content);
+                    wchar_t info[160];
+                    swprintf_s(info,L"W=%.0f H=%.0f Root=%d",(double)r.Width,(double)r.Height,
+                        (int)(e.XamlRoot() && e.XamlRoot().Content()==content));
+                    Wh_SetStringValue(L"PreviewGeometry",info);
+                }catch(...){}
+                continue;
+            }
             if(n.kind==L"glare"){
                 auto rect=e.try_as<Shapes::Rectangle>();
-                auto fill=rect ? rect.Fill() : nullptr;
+                auto owner=rect?highlightOwnerFor(rect):nullptr;
+                if(!owner){++highlightRejected;n.lit=false;continue;}
+                ++highlightSeen;
+                auto fill=rect.Fill();
                 auto brush=fill ? fill.try_as<Media::LinearGradientBrush>() : nullptr;
-                if(!brush || brush.GradientStops().Size()!=3 ||
-                   brush.GradientStops().GetAt(1).Color().A!=0x27)continue;
-                auto r=bounds(e,content);
+                if(!brush || brush.GradientStops().Size()!=3)continue;
+                Rect r{};
+                if(n.boxValid && n.boxRevision==geometryRevision){r=n.cachedBox;++geoHits;}
+                else{
+                    r=bounds(e,content);
+                    n.cachedBox=r;n.boxRevision=geometryRevision;n.boxValid=true;++geoReads;
+                }
                 if(r.Width<10)continue;
                 probe.light=1;
                 const float u=float(((pt.x-screen.left)/dpi-r.X)/r.Width);
-                const float spread=std::min(.42f,96.f/r.Width);
+                const float spread=std::min(owner->finish.pointerSpread,
+                                            owner->finish.pointerBase/r.Width);
                 if(inside && u>=0 && u<=1){
-                    brush.StartPoint({u-spread,0});brush.EndPoint({u+spread,0});n.lit=true;
+                    float nextStart=u-spread,nextEnd=u+spread;
+                    if(!n.lit || brush.StartPoint().X!=nextStart || brush.EndPoint().X!=nextEnd){
+                        brush.StartPoint({nextStart,0});brush.EndPoint({nextEnd,0});
+                    }
+                    n.lit=true;
                 }else if(n.lit){
                     brush.StartPoint({-2,0});brush.EndPoint({-1,0});n.lit=false;
                 }
@@ -492,10 +861,25 @@ void tick(HWND h) noexcept {
                 }
             }
             double goal=1,shift=0;
+            bool bounded=false;
+            double boundScale=1,boundLeft=0,boundRight=0,boundCenter=0;
             if(inside && peak>100 && e.ActualHeight()>8 && e.ActualWidth()>8 && e.Visibility()==Visibility::Visible){
-                if(auto b=buttonFor(e)){
-                    auto box=bounds(b,content);
-                    if(box.Width>16 && box.Width<86 && box.Height>12){
+                Rect box{};
+                bool haveBox=false;
+                // Only the edge and the buttons near the pointer need live
+                // transforms during native reflow. Reuse distant layout boxes.
+                const bool cached=n.boxValid && n.boxRevision==geometryRevision;
+                const double center=n.cachedBox.X+n.cachedBox.Width*.5;
+                const bool nearPointer=std::abs((pt.x-screen.left)/dpi-center)<radius+n.cachedBox.Width;
+                const bool nearTray=trayKnown && n.cachedBox.X+n.cachedBox.Width>=trayLeft-1.;
+                if(cached && !nearTray && !(tracking && (nearPointer || n.transform))){
+                    box=n.cachedBox;haveBox=true;++geoHits;
+                }
+                else if(auto b=buttonFor(e)){
+                    box=bounds(b,content);
+                    n.cachedBox=box;n.boxRevision=geometryRevision;n.boxValid=true;haveBox=true;++geoReads;
+                }
+                if(haveBox && box.Width>16 && box.Width<86 && box.Height>12){
                         double delta=(pt.x-screen.left)/dpi-(box.X+box.Width/2);
                         double t=std::clamp(std::abs(delta)/radius,0.,1.);
                         double wave=(1-t)*(1-t)*(1+2*t);
@@ -504,12 +888,139 @@ void tick(HWND h) noexcept {
                         if(plates)cap=std::min(cap,30./std::max(e.ActualWidth(),e.ActualHeight()));
                         goal+=std::max(0.,cap-1)*wave;
                         if(!plates)shift=-std::clamp(delta/box.Width,-1.,1.)*wave*2.;
-                    }
+                        // Do not let hover magnification paint into the tray.
+                        // During the native transient the last button itself can
+                        // overlap the tray; keep the icon in the free slot with
+                        // a 2 DIP clearance. Steady layout is unaffected.
+                        if(trayKnown && box.X+box.Width>trayLeft){
+                            constexpr double clearance=2.0;
+                            const double left=box.X+clearance,right=trayLeft-clearance;
+                            if(right-left>4.0){
+                                const double center=box.X+box.Width*.5;
+                                goal=std::min(goal,(right-left)/e.ActualWidth());
+                                shift=(left+right)*.5-center;
+                                bounded=true;boundScale=goal;boundLeft=left;
+                                boundRight=right;boundCenter=center;
+                            }
+                        }
                 }
             }
-            if(animate(n,e,goal,shift))count++;
-            if(inside && n.transform && (n.scale!=goal || n.offset!=shift))settled=false;
+            const bool animated=animate(n,e,goal,shift);
+            if(bounded && n.transform){
+                bool corrected=false;
+                if(n.scale>boundScale){n.scale=boundScale;n.zoomSpeed=0;corrected=true;}
+                const double half=e.ActualWidth()*n.scale*.5;
+                const double minOffset=boundLeft-(boundCenter-half);
+                const double maxOffset=boundRight-(boundCenter+half);
+                if(minOffset<=maxOffset){
+                    const double clamped=std::clamp(n.offset,minOffset,maxOffset);
+                    if(clamped!=n.offset){n.offset=clamped;n.offsetSpeed=0;corrected=true;}
+                }
+                if(corrected){
+                    n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
+                    n.transform.TranslateX(n.offset);
+                    n.writtenScale=n.scale;n.writtenOffset=n.offset;
+                }
+            }
+            if(animated||bounded)count++;
+            if(n.transform && (n.scale!=goal || n.offset!=shift)){
+                iconPending=true;
+                if(inside)settled=false;
+            }
         }catch(...){item->release();}
+        // [PRISM-TRACE] diagnostic-only geometry timeline for the click
+        // stretch/overlap investigation. Never compiled into a release.
+#ifdef PRISM_PROBE
+        if(debug){
+            Rect frameBox{},surfaceBox{},trayBox{};
+            bool haveFrame=false,haveSurface=false,haveTray=false;
+            Rect rightBox{},rightVis{};
+            double rightScale=1,rightDx=0,maxIconRight=-1e9;
+            int mapped=0,transformed=0,icons=0,appButtons=0;
+            std::wstring trayDetail;
+            bool trayDetailed=false;
+            for(auto const& item:copy){
+                auto& n=*item;
+                try{
+                    auto e=n.weak.get(); if(!e)continue;
+                    auto xr=e.XamlRoot(); if(!xr)continue;
+                    if(!belongsToHost(n,xr,h))continue;
+                    auto content=xr.Content(); if(!content)continue;
+                    if(n.kind==L"frame"){frameBox=bounds(e,content);haveFrame=true;}
+                    else if(n.kind==L"surface"){surfaceBox=bounds(e,content);haveSurface=true;}
+                    else if(n.kind==L"tray"){
+                        trayBox=bounds(e,content);haveTray=true;
+                        if(!trayDetailed&&trayBox.Width>0){
+                            trayDetailed=true;
+                            trayDetail=L"TrayW="+std::to_wstring((int)trayBox.Width)+L" ";
+                            auto walk=[&](auto&& self,FrameworkElement const& node,int depth)->void{
+                                int children=V::GetChildrenCount(node);
+                                for(int i=0;i<children&&trayDetail.size()<1050;i++)try{
+                                    auto child=V::GetChild(node,i).try_as<FrameworkElement>();
+                                    if(!child)continue;
+                                    std::wstring fullClass(winrt::get_class_name(child).c_str());
+                                    if(fullClass.find(L"NotificationAreaIcons")!=std::wstring::npos)
+                                        trayDetail=L"FullClass="+fullClass+L" "+trayDetail;
+                                    std::wstring cls=fullClass;
+                                    auto dot=cls.rfind(L'.');
+                                    if(dot!=std::wstring::npos)cls=cls.substr(dot+1);
+                                    auto box=bounds(child,content);
+                                    wchar_t piece[180];
+                                    swprintf_s(piece,L"%s#%s@%d,%d,%d,%d%s ",cls.c_str(),child.Name().c_str(),
+                                        (int)std::lround(box.X),(int)std::lround(box.Y),
+                                        (int)std::lround(box.Width),(int)std::lround(box.Height),
+                                        child.Visibility()==Visibility::Visible?L"":L":H");
+                                    trayDetail+=piece;
+                                    if(depth<2)self(self,child,depth+1);
+                                }catch(...){}
+                            };
+                            try{walk(walk,e,0);}catch(...){}
+                        }
+                    }
+                    else if(n.kind==L"button"){
+                        auto box=bounds(e,content);
+                        if(box.X>=0&&box.Width>16&&box.Width<86)++appButtons;
+                    }
+                    if(n.kind!=L"image"||e.ActualWidth()<=8)continue;
+                    ++icons;
+                    auto b=buttonFor(e); if(!b)continue;
+                    auto box=bounds(b,content);
+                    if(!(box.Width>16&&box.Width<86&&box.Height>12)||box.X<0)continue;
+                    ++mapped;
+                    auto vis=bounds(e,content);
+                    maxIconRight=std::max(maxIconRight,(double)vis.X+vis.Width);
+                    if(n.transform){++transformed;
+                        if(rightBox.Width==0||box.X>rightBox.X){rightBox=box;rightVis=vis;
+                            rightScale=n.scale;rightDx=n.offset;}
+                    }
+                }catch(...){}
+            }
+            wchar_t trace[1100];
+            swprintf_s(trace,L"Host=%ld,%ld,%ldx%ld Dpi=%u Frame=%.2f,%.2f,%.2f Surface=%.2f,%.2f,%.2f Tray=%.2f,%.2f,%.2f AppButtons=%d Icons=%d Mapped=%d Transformed=%d MaxIconRight=%.3f Overrun=%.3f RightBox=%.2f,%.2f,%.2f RightVis=%.3f,%.3f,%.3f RightScale=%.5f RightDx=%.5f Now=%llu LastButton=%llu BtnMsg=%d BtnPt=%ld,%ld",
+                (long)screen.left,(long)screen.top,(long)(screen.right-screen.left),(long)(screen.bottom-screen.top),
+                (unsigned)GetDpiForWindow(h),
+                (double)frameBox.X,(double)frameBox.Y,(double)frameBox.Width,
+                (double)surfaceBox.X,(double)surfaceBox.Y,(double)surfaceBox.Width,
+                (double)trayBox.X,(double)trayBox.Y,(double)trayBox.Width,
+                appButtons,icons,mapped,transformed,maxIconRight,
+                haveTray&&maxIconRight>-1e8?maxIconRight-(double)trayBox.X:-999.0,
+                (double)rightBox.X,(double)rightBox.Y,(double)rightBox.Width,
+                (double)rightVis.X,(double)rightVis.Y,(double)rightVis.Width,rightScale,rightDx,
+                (unsigned long long)GetTickCount64(),(unsigned long long)lastButtonTick,
+                lastButtonMessage,(long)lastButtonPoint.x,(long)lastButtonPoint.y);
+            Wh_SetStringValue(L"MotionGeometry",trace);
+            if(!trayDetail.empty()&&trayDetail!=lastTrayDetail){
+                lastTrayDetail=trayDetail;
+                Wh_SetStringValue(L"TrayDetail",trayDetail.c_str());
+            }
+        }
+#endif
+        bool fastNow=sample.phase || desktopPending || iconPending || tracking
+#ifdef PRISM_PROBE
+            || (debug && inside)
+#endif
+            ;
+        schedule(h,fastNow,!fastNow && hasVisuals(h));
         if(debug && count && !recorded){recorded=true;Wh_SetIntValue(L"Magnified",count);}
         if(report && !layout.empty()){
             if(!probe.transform)Wh_SetStringValue(L"MotionCheck",inside?L"CursorInside=1":L"NoSample=1");

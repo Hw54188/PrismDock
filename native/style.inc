@@ -6,20 +6,25 @@ using namespace prism;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
     enabled=animations!=FALSE && Wh_GetIntSetting(L"Motion.Animation")!=0;
     plates=Wh_GetIntSetting(L"Layout.AppBackground")!=0;
-    auto num=[](PCWSTR name,int lo,int hi){
-        return std::to_wstring(std::clamp(Wh_GetIntSetting(name),lo,hi));
-    };
-    auto corner=num(L"DockGlass.Corner",6,24);
-    // The larger panel needs a stronger tint behind its white text.
-    const int minimumTint = quickSettings::shellHost ? 59 : 0;
-    auto glass=L"Glass=<WindhawkBlur BlurAmount=\""+num(L"DockGlass.Blur",0,30)+
+    // All raw optical values go through the generated Material policy. With
+    // the default custom recipe the numbers are exactly the 0.5.x clamps.
+    const auto current=prismMaterial::ReadRecipe(
+        quickSettings::shellHost?prismMaterial::Role::QuickSettings:prismMaterial::Role::Dock);
+    prismMaterial::Report(current.recipe.role,current);
+    const auto& recipe=current.recipe;
+    auto corner=std::to_wstring(recipe.corner);
+    auto glass=L"Glass=<WindhawkBlur BlurAmount=\""+std::to_wstring(recipe.blur)+
         L"\" TintColor=\"#18334B\" TintOpacity=\""+
-        std::to_wstring(std::clamp(Wh_GetIntSetting(L"DockGlass.GlassAlpha"),minimumTint,85)/100.)+
+        std::to_wstring(prismMaterial::TintPercent(recipe)/100.)+
         L"\" TintSaturation=\"1.35\" FallbackColor=\"#FF34495D\" />";
     auto r=L"Round="+corner;
     auto explicitSize=L"RoundJoin="+corner+L",0,0,"+corner;
     auto endSize=L"RoundEnd=0,"+corner+L","+corner+L",0";
-    constexpr PCWSTR edge = LR"(Edge=<LinearGradientBrush StartPoint="0,0" EndPoint="0.08,1"><GradientStop Color="#EDFFFFFF" Offset="0"/><GradientStop Color="#86FFFFFF" Offset="0.105"/><GradientStop Color="#38DBF3FF" Offset="0.52"/><GradientStop Color="#6499B3CC" Offset="0.8"/><GradientStop Color="#C7FFFFFF" Offset="1"/></LinearGradientBrush>)";
+    // Custom maps these gradients back to the exact 0.5.x literals. Only a
+    // non-custom opt-in finish uses sheen / bevel / scrim to tune them.
+    const std::wstring edge=prismMaterial::DockEdge(recipe);
+    const std::wstring highlightStroke=prismMaterial::HighlightStroke(recipe);
+    const std::wstring highlightFill=prismMaterial::HighlightFill(recipe);
 
     Theme rules = quickSettings::shellHost ? Theme{{
         {L"ControlCenter.ControlCenterPage", {L"RequestedTheme=Dark"}},
@@ -30,7 +35,7 @@ using namespace prism;
             L"Background=Transparent"}},
         {L"ContentPresenter#PageContent, ContentPresenter#PageContent > Grid > Border", {
             L"Background=Transparent"}}
-    }, {r.c_str(), glass.c_str(), edge}} : Theme{{
+    }, {r.c_str(), glass.c_str(), edge.c_str()}} : Theme{{
     // Two layouts ship on 26H2. A tray hosted in the repeater moves with the
     // same offset as the buttons. A sibling tray uses adjoining grid columns.
         {L"Taskbar.TaskbarFrame > Grid#RootGrid@DockingStates",{
@@ -62,8 +67,14 @@ using namespace prism;
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid > Rectangle#BackgroundFill",{
             L"RadiusX=$Round", L"RadiusY=$Round",
             L"StrokeThickness=1.2",
-            LR"(Stroke:=<LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#62F1FBFF" Offset="0"/><GradientStop Color="#1DFBFAFF" Offset=".18"/><GradientStop Color="#16152539" Offset=".6"/><GradientStop Color="#42304660" Offset=".92"/><GradientStop Color="#47ECFAFF" Offset="1"/></LinearGradientBrush>)",
-            LR"(Fill:=<LinearGradientBrush StartPoint="-2,0" EndPoint="-1,0"><GradientStop Color="#00CEEEFF" Offset="0"/><GradientStop Color="#27F5FDFF" Offset=".5"/><GradientStop Color="#00CEEEFF" Offset="1"/></LinearGradientBrush>)"}},
+            highlightStroke.c_str(),
+            highlightFill.c_str()}},
+        // Window thumbnail previews are their own TaskbarBackground flyout, not
+        // taskbar buttons. Drive only that named background with the same
+        // Prism glass recipe; never touch BackgroundElement or thumbnail items.
+        {L"Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > Rectangle#BackgroundFill",{
+            L"Fill:=$Glass", L"RadiusX=$Round", L"RadiusY=$Round",
+            L"StrokeThickness=1.2", L"Stroke:=$Edge"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid > Rectangle#BackgroundStroke",{
             L"Visibility=Collapsed"}},
         {L"SystemTray.SystemTrayFrame",{
@@ -110,7 +121,7 @@ using namespace prism;
             L"FontSize=12",L"FontWeight=SemiBold",L"VerticalAlignment=Center"}}
     },{
         r.c_str(),explicitSize.c_str(),endSize.c_str(),glass.c_str(),
-        edge,
+        edge.c_str(),
         LR"(Divider=<LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#00FFFFFF" Offset=".15"/><GradientStop Color="#77FFFFFF" Offset=".32"/><GradientStop Color="#77FFFFFF" Offset=".68"/><GradientStop Color="#00FFFFFF" Offset=".85"/></LinearGradientBrush>)",
         L"Inline=(pdTray==``?0:pdAxis!=`vertical`)",
         L"Offset=max((pdWidth-pdItems-7)/2,0)"
@@ -131,9 +142,21 @@ using namespace prism;
         rules.targetStyles.push_back({L"Taskbar.TaskListButton > Grid#IconPanel > Border#BackgroundElement, Taskbar.TaskListButton > Taskbar.TaskListLabeledButtonPanel > Border#BackgroundElement",{L"Opacity=0"}});
     if(Wh_GetIntSetting(L"Layout.SingleLine"))
         rules.targetStyles.push_back({L"TextBlock#DateInnerTextBlock",{L"Visibility=Collapsed"}});
-    if(Wh_GetIntSetting(L"Layout.GridIcon"))
+    if(Wh_GetIntSetting(L"Layout.GridIcon")){
+        // Center both siblings in the same space after the divider. A drop
+        // can change the presenter's insets independently of the hover border.
+        // Leave InsertionMarkerContainer and the native hit area alone.
+        rules.targetStyles.push_back({L"SystemTray.ChevronIconView > Grid#ContainerGrid > Border#BackgroundBorder, SystemTray.ChevronIconView > Grid#ContainerGrid > ContentPresenter#ContentPresenter",{
+            L"Grid.Column=0",L"Grid.ColumnSpan=3",L"Margin=0",L"HorizontalAlignment=Center"}});
+        rules.targetStyles.push_back({L"SystemTray.ChevronIconView > Grid#ContainerGrid > ContentPresenter#ContentPresenter",{
+            L"Padding=0",L"HorizontalContentAlignment=Center"}});
+        rules.targetStyles.push_back({L"SystemTray.ChevronIconView > Grid#ContainerGrid > ContentPresenter#ContentPresenter > Grid#ContentGrid",{
+            L"Margin=0",L"Padding=0",L"HorizontalAlignment=Center"}});
         rules.targetStyles.push_back({L"SystemTray.ChevronIconView > * > TextBlock#InnerTextBlock[Text=\uE971], SystemTray.ChevronIconView > * > TextBlock#InnerTextBlock[Text=\uE972]",{
-            L"FontFamily=Segoe Fluent Icons",L"FontSize=14",L"Text=\uED14"}});
+            L"FontFamily=Segoe Fluent Icons",L"FontSize=14",L"Text=\uED14",
+            L"TextAlignment=Center",L"HorizontalAlignment=Center",L"VerticalAlignment=Center",
+            L"Margin=0",L"Padding=0"}});
+    }
     }
     HIGHCONTRASTW contrast{sizeof(contrast)};
     const bool highContrast = quickSettings::shellHost &&

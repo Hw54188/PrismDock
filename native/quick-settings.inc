@@ -9,6 +9,7 @@ void InitializeSettingsAndTap();
 namespace quickSettings {
 
 constexpr wchar_t anchorProperty[] = L"PrismDock.QuickSettings.Anchor.v1";
+constexpr wchar_t baselineProperty[] = L"PrismDock.QuickSettings.NativeX.v2";
 constexpr wchar_t windowClass[] = L"ControlCenterWindow";
 bool shellHost = false;
 std::atomic<bool> enabled{false};
@@ -119,11 +120,28 @@ BOOL CALLBACK FindAnchor(HWND taskbar, LPARAM parameter) noexcept {
 
 struct PanelPosition {
     LONG nativeX = 0;
+    bool baselineKnown = false;
     bool moved = false;
     bool positioning = false;
 };
 thread_local std::unordered_map<HWND, PanelPosition> panels;
 decltype(&SetWindowPos) setWindowPosOriginal = nullptr;
+
+HANDLE EncodeBaseline(LONG x) noexcept {
+    return reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(
+        static_cast<LONG_PTR>(x) + 0x80000000LL));
+}
+bool ReadBaseline(HWND window, LONG& x) noexcept {
+    const auto value = reinterpret_cast<LONG_PTR>(GetPropW(window, baselineProperty));
+    if (!value) return false;
+    x = static_cast<LONG>(value - 0x80000000LL);
+    return true;
+}
+void RememberBaseline(HWND window, PanelPosition& state, LONG x) noexcept {
+    state.nativeX = x;
+    state.baselineKnown = true;
+    SetPropW(window, baselineProperty, EncodeBaseline(x));
+}
 
 void RecordPositionStatus(PCWSTR status) noexcept {
     if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
@@ -154,6 +172,18 @@ bool AdjustPosition(HWND window, WINDOWPOS& pos, PanelPosition& state) noexcept 
     if (width <= 0 || height <= 0) {
         return false;
     }
+    const bool inferredFromCurrent = (pos.flags & SWP_NOMOVE) != 0;
+    if (!state.baselineKnown) {
+        // The first real placement before we moved anything is the native
+        // baseline. A module reload restores this value from the window.
+        RememberBaseline(window, state, requested.x);
+    } else if (!inferredFromCurrent && !state.positioning &&
+               requested.x != state.nativeX) {
+        // A fresh explicit shell placement supersedes an older baseline.
+        // SWP_NOMOVE callbacks only mirror our current position and must not
+        // turn an already moved panel into its own "native" value.
+        RememberBaseline(window, state, requested.x);
+    }
 
     const RECT native{requested.x, requested.y, requested.x + width,
                       requested.y + height};
@@ -178,7 +208,6 @@ bool AdjustPosition(HWND window, WINDOWPOS& pos, PanelPosition& state) noexcept 
         return false;
     }
 
-    state.nativeX = requested.x;
     state.moved = true;
     pos.x = std::clamp(anchor.point.x - width / 2, left, right);
     // The native host is nearly monitor-height. Its XAML panel is bottom
@@ -213,29 +242,48 @@ BOOL WINAPI SetWindowPosHook(HWND window, HWND after, int x, int y, int cx,
                 // The anchor is gone or this call failed. Do not leave an
                 // already moved panel pinned to an obsolete anchor.
                 if (pos.flags & SWP_NOMOVE) {
-                    pos.x = state->second.nativeX;
-                    pos.flags &= ~SWP_NOMOVE;
+                    // Neither coordinate supplied with SWP_NOMOVE is valid.
+                    // Keep the native vertical animation and retry on failure.
+                    RECT current{};
+                    if (GetWindowRect(window, &current)) {
+                        pos.x = state->second.nativeX;
+                        pos.y = current.top;
+                        pos.flags &= ~SWP_NOMOVE;
+                    }
                 }
-                state->second.moved = false;
+                if (!(pos.flags & SWP_NOMOVE)) state->second.moved = false;
             }
         }
     }
     return setWindowPosOriginal(window, after, pos.x, pos.y, cx, cy, pos.flags);
 }
 
-void RestoreNativePosition(HWND window, PanelPosition& state) noexcept {
+bool RestoreNativePosition(HWND window, PanelPosition& state) noexcept {
     if (!state.moved) {
-        return;
+        return true;
+    }
+    if (!state.baselineKnown) {
+        RecordPositionStatus(L"RestoreFailed: missing native baseline");
+        return false;
     }
     const LONG nativeX = state.nativeX;
-    state.moved = false;
+    RECT before{};
+    if (!GetWindowRect(window, &before)) {
+        RecordPositionStatus(L"RestoreNativeFailed");
+        return false;
+    }
     state.positioning = true;
-    const BOOL restored = SetWindowPos(window, nullptr, nativeX, 0, 0, 0,
+    const BOOL restored = SetWindowPos(window, nullptr, nativeX, before.top, 0, 0,
                                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT actual{};
+    const bool verified = restored && GetWindowRect(window, &actual) &&
+        std::abs(actual.left - nativeX) <= 1;
     if (auto entry = panels.find(window); entry != panels.end()) {
         entry->second.positioning = false;
+        entry->second.moved = !verified;
     }
-    RecordPositionStatus(restored ? L"RestoredNative" : L"RestoreNativeFailed");
+    RecordPositionStatus(verified ? L"RestoredNativeVerified" : L"RestoreNativeFailed");
+    return verified;
 }
 
 void PositionVisiblePanel(HWND window, PanelPosition& state) noexcept {
@@ -308,11 +356,16 @@ LRESULT CALLBACK PanelSubclass(HWND window, UINT message, WPARAM wParam,
     return DefSubclassProc(window, message, wParam, lParam);
 }
 
-void Attach(HWND window, bool deferXaml) {
+bool Attach(HWND window, bool deferXaml) {
     auto [state, added] = panels.try_emplace(window);
+    LONG remembered = 0;
+    if (added && ReadBaseline(window, remembered)) {
+        state->second.nativeX = remembered;
+        state->second.baselineKnown = true;
+    }
     if (added && !SetWindowSubclass(window, PanelSubclass, 0, 0)) {
         panels.erase(state);
-        return;
+        return false;
     }
     if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
         Wh_SetIntValue(L"QuickSettingsAttached", added ? 1 : 2);
@@ -326,6 +379,7 @@ void Attach(HWND window, bool deferXaml) {
             PositionVisiblePanel(window, entry->second);
         }
     }
+    return true;
 }
 
 void Detach(HWND window) noexcept {
@@ -334,16 +388,11 @@ void Detach(HWND window) noexcept {
         !RemoveWindowSubclass(window, PanelSubclass, 0)) {
         return;
     }
-    auto position = state->second;
-    panels.erase(state);
+    RestoreNativePosition(window, state->second);
+    panels.erase(window);
     if (Wh_GetIntSetting(L"Advanced.Diagnostics")) {
         Wh_SetIntValue(L"QuickSettingsAttached", 0);
         Wh_SetIntValue(L"QuickSettingsInitialized", 0);
-    }
-    RECT current{};
-    if (position.moved && GetWindowRect(window, &current)) {
-        SetWindowPos(window, nullptr, position.nativeX, current.top, 0, 0,
-                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
     }
 }
 

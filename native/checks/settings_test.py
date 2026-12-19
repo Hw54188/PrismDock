@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import settings
 
 
-expected = [
+legacy_expected = [
     ("Dock", True),
     ("StartMenu", True),
     ("QuickSettings", True),
@@ -30,6 +30,7 @@ expected = [
     ("StartGlass.Dispersion", 35),
     ("Advanced.Diagnostics", False),
 ]
+expected = legacy_expected + [("Material.Preset", "custom")]
 
 flattened = [
     (f"{group}.{key}" if group else key, default)
@@ -37,9 +38,28 @@ flattened = [
     for key, default, _, _ in fields
 ]
 assert flattened == expected, "Runtime setting keys, order, or defaults changed"
+assert flattened[:20] == legacy_expected, "The original twenty keys or their order changed"
 assert settings.migrate(ConfigParser(), ConfigParser()) == {
-    key: int(default) for key, default in expected
+    key: (default if isinstance(default, str) else int(default)) for key, default in expected
 }
+# Existing configurations without the new key get custom; stored raw values do
+# not change, and an unknown finish name is never allowed to override custom.
+existing = ConfigParser()
+existing.optionxform = str
+existing.read_dict({"Settings": {
+    "DockGlass.GlassAlpha": "41", "StartGlass.Blur": "11", "DockGlass.Corner": "24",
+    "StartGlass.GlassAlpha": "77", "DockGlass.Blur": "9", "DockGlass.Refraction": "10",
+    "DockGlass.Dispersion": "0", "StartGlass.Corner": "20", "StartGlass.Refraction": "0",
+    "StartGlass.Dispersion": "12",
+}})
+migrated = settings.migrate(existing, ConfigParser())
+assert migrated["Material.Preset"] == "custom"
+assert (migrated["DockGlass.GlassAlpha"], migrated["StartGlass.Blur"],
+        migrated["DockGlass.Corner"], migrated["StartGlass.GlassAlpha"]) == (41, 11, 24, 77)
+existing.set("Settings", "Material.Preset", "rich")
+assert settings.migrate(existing, ConfigParser())["Material.Preset"] == "rich"
+existing.set("Settings", "Material.Preset", "not-a-preset")
+assert settings.migrate(existing, ConfigParser())["Material.Preset"] == "custom"
 
 english_names, chinese_names = [], []
 english_hints, chinese_hints = [], []
@@ -59,7 +79,7 @@ for group, title, fields in settings.GROUPS:
 cjk = re.compile(r"[\u4e00-\u9fff]")
 assert all(value.strip() and not cjk.search(value) for value in english_names + english_hints)
 assert all(cjk.search(value) for value in chinese_names + chinese_hints)
-assert len(english_names) == len(chinese_names) == 25
+assert len(english_names) == len(chinese_names) == 27
 repeated = {value for value in english_names if english_names.count(value) > 1}
 assert repeated == {"Tint (%)", "Blur radius", "Corner radius", "Edge refraction", "Edge dispersion"}
 
@@ -74,5 +94,7 @@ for prefix, expected_values in (
 ):
     assert re.findall(prefix, block, re.M) == expected_values, prefix
 
-assert len(re.findall(r"^\s*- [A-Za-z]+: ", block, re.M)) == len(expected)
-print(f"{len(expected)} settings, {len(english_names) - len(expected)} groups: English and zh-CN metadata OK; defaults unchanged")
+assert len(re.findall(r"^\s*- [A-Za-z.]+: (?:true|false|\d+|custom)$", block, re.M)) == len(expected)
+assert block.count("$options:") == 1
+assert re.findall(r"^\s*- ([a-z]+): ", block.split("$options:", 1)[1], re.M) == list(settings.MATERIAL_PRESETS)
+print(f"{len(expected)} settings ({len(legacy_expected)} legacy unchanged + Material.Preset), {len(english_names) - len(expected)} groups: English and zh-CN metadata OK; defaults unchanged")

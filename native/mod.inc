@@ -133,43 +133,49 @@ void RebuildExplorer() {
     }
 }
 
-void ClearExplorerAnchors() {
+void RefreshExplorerAnchors() {
     if (auto hTaskbarUiWnd = GetTaskbarUiWnd()) {
         RunFromWindowThread(
-            hTaskbarUiWnd, [](PVOID) { prism::clearQuickSettingsAnchors(); },
+            hTaskbarUiWnd, [](PVOID) { prism::refreshQuickSettingsAnchors(); },
             nullptr);
     }
 }
 
-void AttachExistingShell() {
+bool AttachShellWindow(HWND hPanel) {
+    struct Call{HWND window;bool attached=false;};
+    Call call{hPanel};
+    const bool ran=RunFromWindowThread(hPanel,[](PVOID parameter){
+        auto& call=*static_cast<Call*>(parameter);
+        call.attached=quickSettings::Attach(call.window,false);
+    },&call);
+    return ran && call.attached;
+}
+
+bool AttachExistingShell() {
     bool initialize = false;
     for (auto hPanel : GetXamlHostWnds()) {
-        initialize |= RunFromWindowThread(
-            hPanel,
-            [](PVOID parameter) {
-                quickSettings::Attach(static_cast<HWND>(parameter), false);
-            },
-            hPanel);
+        initialize |= AttachShellWindow(hPanel);
     }
     if (initialize) {
         InitializeSettingsAndTap();
         ++shellGeneration;
         ReportShell(true);
     }
+    return initialize;
 }
 
 void RebuildShell() {
     auto unadvisedWatcher = UninitializeSettingsAndTap();
     bool initialize = false;
     for (auto hPanel : GetXamlHostWnds()) {
-        initialize |= RunFromWindowThread(
-            hPanel,
-            [](PVOID parameter) {
-                auto window = static_cast<HWND>(parameter);
-                UninitializeForCurrentThread();
-                quickSettings::Attach(window, false);
-            },
-            hPanel);
+        struct Call{HWND window;bool attached=false;};
+        Call call{hPanel};
+        const bool ran=RunFromWindowThread(hPanel,[](PVOID parameter){
+            auto& call=*static_cast<Call*>(parameter);
+            UninitializeForCurrentThread();
+            call.attached=quickSettings::Attach(call.window,false);
+        },&call);
+        initialize |= ran && call.attached;
     }
     ReleaseUnadvisedVisualTreeWatcher(std::move(unadvisedWatcher));
     if (initialize) {
@@ -215,14 +221,15 @@ bool ExplorerStyleChanged(ExplorerScene const& a, ExplorerScene const& b) {
            a.singleLine != b.singleLine || a.gridIcon != b.gridIcon ||
            a.glassAlpha != b.glassAlpha || a.blur != b.blur ||
            a.corner != b.corner || a.refraction != b.refraction ||
-           a.dispersion != b.dispersion || a.diagnostics != b.diagnostics ||
+           a.dispersion != b.dispersion || a.material != b.material ||
+           a.diagnostics != b.diagnostics ||
            a.measureOnly != b.measureOnly;
 }
 
 bool ShellGlassChanged(ShellScene const& a, ShellScene const& b) {
     return a.glassAlpha != b.glassAlpha || a.blur != b.blur ||
            a.corner != b.corner || a.refraction != b.refraction ||
-           a.dispersion != b.dispersion;
+           a.dispersion != b.dispersion || a.material != b.material;
 }
 }  // namespace prismMod
 
@@ -232,7 +239,7 @@ BOOL Wh_ModInit() {
     if (!prism::Allowed()) {
         return FALSE;
     }
-
+    prism::shuttingDown.store(false, std::memory_order_relaxed);
     wchar_t processPath[MAX_PATH]{};
     GetModuleFileNameW(nullptr, processPath, ARRAYSIZE(processPath));
     PCWSTR processName = PathFindFileNameW(processPath);
@@ -244,12 +251,11 @@ BOOL Wh_ModInit() {
     } else {
         host = Host::Explorer;
     }
-
     if (host == Host::StartMenu) {
         prismMod::startPrevious = ReadStartScene();
         startScene = prismMod::startPrevious;
         prismStart::enabled = startScene.startMenu != 0;
-        prismMod::ReportStart(prismStart::enabled.load());
+        prismMod::ReportStart(false);
         prismMod::HookWindowCreation();
         return TRUE;
     }
@@ -262,7 +268,7 @@ BOOL Wh_ModInit() {
     if (host == Host::ShellHost) {
         prismMod::shellPrevious = ReadShellScene();
         shellScene = prismMod::shellPrevious;
-        prismMod::ReportShell(quickSettings::Enabled());
+        prismMod::ReportShell(false);
         WindhawkUtils::SetFunctionHook(SetWindowPos,
                                        quickSettings::SetWindowPosHook,
                                        &quickSettings::setWindowPosOriginal);
@@ -297,11 +303,10 @@ void Wh_ModAfterInit() {
     using namespace prismConfig;
     Wh_Log(L">");
     if (host == Host::StartMenu) {
-        prismStart::attachExisting();
-        if (prismStart::enabled.load(std::memory_order_relaxed)) {
+        if (prismStart::attachExisting()) {
             ++prismMod::startGeneration;
             prismMod::ReportStart(true);
-        }
+        } else prismMod::ReportStart(false);
     } else if (host == Host::ShellHost) {
         if (quickSettings::Enabled()) {
             prismMod::AttachExistingShell();
@@ -314,6 +319,7 @@ void Wh_ModAfterInit() {
 void Wh_ModUninit() {
     using namespace prismConfig;
     Wh_Log(L">");
+    prism::shuttingDown.store(true, std::memory_order_relaxed);
     if (host == Host::StartMenu) {
         prismStart::enabled = false;
         prismStart::uninitialize();
@@ -360,9 +366,10 @@ void Wh_ModSettingsChanged() {
         }
         prismStart::enabled = true;
         if (!wasEnabled) {
-            prismStart::attachExisting();
-            ++prismMod::startGeneration;
-            prismMod::ReportStart(true);
+            if(prismStart::attachExisting()){
+                ++prismMod::startGeneration;
+                prismMod::ReportStart(true);
+            }else prismMod::ReportStart(false);
         } else {
             prismStart::settingsChanged();
             ++prismMod::startGeneration;
@@ -435,8 +442,6 @@ void Wh_ModSettingsChanged() {
     }
     if (previous.quickSettings != next.quickSettings ||
         previous.measureOnly != next.measureOnly) {
-        if (!quickSettings::Enabled()) {
-            prismMod::ClearExplorerAnchors();
-        }
+        prismMod::RefreshExplorerAnchors();
     }
 }
