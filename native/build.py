@@ -70,7 +70,7 @@ replace('struct ThemeTargetStyles {',
         part("config.inc") + part("quick-settings.inc") + '\nstruct ThemeTargetStyles {')
 replace('thread_local std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows;',
         'thread_local std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows;\n' +
-        part("chevron.inc") + part("motion.inc"))
+        part("chevron.inc") + part("reflow.inc") + part("motion.inc"))
 replace('    switch (uMsg) {\n        case WM_PAINT:\n            ResetTaskbarWindowSurface(hWnd);', '''    if (uMsg == WM_TIMER && wParam == prism::timerId()) {
         prism::tick(hWnd);
         return 0;
@@ -198,8 +198,8 @@ if capture:
     replace("namespace prism {\nusing F=FrameworkElement;",
             "#include <winrt/Windows.UI.Xaml.Media.Imaging.h>\nnamespace prism {\nusing F=FrameworkElement;")
     replace('void tick(HWND h) noexcept {', part('checks/snapshot.inc') + part('checks/desktop.inc') + '\nvoid tick(HWND h) noexcept {')
-    replace('bool desktopPending=updateDesktop(h,screen,pt,inHost);',
-            'bool desktopPending=!snapshot::d.desktop && updateDesktop(h,screen,pt,inHost);')
+    replace('bool desktopPending=updateDesktop(h,screen,pt,inHost) || rowPending;',
+            'bool desktopPending=(!snapshot::d.desktop && updateDesktop(h,screen,pt,inHost)) || rowPending;')
     replace('        if(debug && sample.phase){', '        if(report)desktopTest::check();\n        if(debug && sample.phase){')
     replace('        bool report=debug', '        if(debug && now>=ready) snapshot::process(now);\n        bool report=debug')
     replace('void stop() noexcept {', 'namespace snapshot {void reset() noexcept;}\nvoid stop() noexcept {\n    snapshot::reset();')

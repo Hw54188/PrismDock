@@ -9580,92 +9580,260 @@ Controls::Grid containerFor(FrameworkElement const& glyph) {
     return nullptr;
 }
 
+// The shell can animate the presenter independently of the hover border.
+// Draw the four squares inside the border so both use the same transform
+// on every compositor frame, even when no LayoutUpdated event is raised.
 struct Alignment {
     winrt::weak_ref<Controls::Grid> container;
     winrt::weak_ref<Controls::Border> background;
-    Media::TranslateTransform shift{nullptr};
-    Media::Transform previous{nullptr};
-    bool unset = true;
+    Controls::FontIcon icon{nullptr};
+    winrt::Windows::Foundation::IInspectable priorOpacity{nullptr};
+    bool updating = false;
 
     explicit Alignment(Controls::Grid const& grid) : container(winrt::make_weak(grid)) {}
 
     void restore(FrameworkElement const& glyph) noexcept {
-        if (!shift) return;
+        if (!icon) return;
+        auto owned = std::exchange(icon, nullptr);
         try {
-            if (glyph && glyph.RenderTransform() == shift) {
-                if (unset) glyph.ClearValue(UIElement::RenderTransformProperty());
-                else glyph.RenderTransform(previous);
+            if (glyph && glyph.Opacity() == 0) {
+                if (priorOpacity == DependencyProperty::UnsetValue())
+                    glyph.ClearValue(UIElement::OpacityProperty());
+                else if (priorOpacity)
+                    glyph.SetValue(UIElement::OpacityProperty(), priorOpacity);
             }
         } catch (...) {}
-        shift = nullptr;
-        previous = nullptr;
+        priorOpacity = nullptr;
+        try {
+            auto border = background.get();
+            if (border && border.Child() == owned) border.Child(nullptr);
+        } catch (...) {}
+        background = {};
     }
 
     void update(FrameworkElement const& glyph) {
+        if (updating) return;
+        updating = true;
+        struct Guard { bool& flag; ~Guard() { flag = false; } } guard{updating};
         auto grid = container.get();
         auto text = glyph.try_as<Controls::TextBlock>();
         if (!grid || !text || text.Text() != L"\uED14" ||
-            glyph.ActualWidth() <= 0 || glyph.ActualHeight() <= 0) {
+            text.Visibility() != Visibility::Visible) {
             restore(glyph);
             return;
         }
+
         auto border = background.get();
-        if (!border || Tree::GetParent(border) != grid) {
-            border = nullptr;
-            int count = Tree::GetChildrenCount(grid);
-            for (int i = 0; i < count; ++i) {
-                auto child = Tree::GetChild(grid, i).try_as<Controls::Border>();
-                if (child && child.Name() == L"BackgroundBorder") {
-                    border = child;
-                    background = winrt::make_weak(child);
-                    break;
-                }
+        if (icon) {
+            if (border && Tree::GetParent(border) == grid && border.Child() == icon &&
+                border.Visibility() == Visibility::Visible && border.Opacity() > 0 &&
+                text.Opacity() == 0) return;
+            restore(glyph);
+        }
+        for (int i = 0, count = Tree::GetChildrenCount(grid); i < count; ++i) {
+            auto child = Tree::GetChild(grid, i).try_as<Controls::Border>();
+            if (!child || child.Name() != L"BackgroundBorder") continue;
+            // Avoid replacing a native child, a binding or another mod's content.
+            if (child.Child() || child.Visibility() != Visibility::Visible ||
+                child.Opacity() <= 0 || child.ActualWidth() <= 0 || child.ActualHeight() <= 0)
+                return;
+            auto opacity = text.ReadLocalValue(UIElement::OpacityProperty());
+            if (text.Opacity() <= 0 || !opacity ||
+                (opacity != DependencyProperty::UnsetValue() &&
+                 !opacity.try_as<winrt::Windows::Foundation::IPropertyValue>())) return;
+
+            Controls::FontIcon centered;
+            centered.FontFamily(Media::FontFamily(L"Segoe Fluent Icons"));
+            centered.FontSize(14);
+            centered.Glyph(L"\uED14");
+            centered.HorizontalAlignment(HorizontalAlignment::Center);
+            centered.VerticalAlignment(VerticalAlignment::Center);
+            centered.IsHitTestVisible(false);
+            Data::Binding color;
+            color.Source(text);
+            color.Path(PropertyPath(L"Foreground"));
+            centered.SetBinding(Controls::IconElement::ForegroundProperty(), color);
+
+            background = winrt::make_weak(child);
+            priorOpacity = opacity;
+            icon = centered;
+            try {
+                child.Child(centered);
+                // Preserve the native presenter, its measured width and input.
+                text.Opacity(0);
+                if (text.Opacity() != 0) restore(glyph);
+            } catch (...) {
+                restore(glyph);
             }
-        }
-        if (!border || border.ActualWidth() <= 0 || border.ActualHeight() <= 0) {
-            restore(glyph);
             return;
         }
-        if (shift && glyph.RenderTransform() != shift) {
-            restore(glyph);
-            return;
-        }
-        // TransformToVisual includes our last translation. Apply only the
-        // remaining error, so repeated layout passes cannot accumulate drift.
-        auto center = border.TransformToVisual(glyph).TransformPoint(
-            {float(border.ActualWidth() / 2), float(border.ActualHeight() / 2)});
-        double dx = center.X - glyph.ActualWidth() / 2;
-        double dy = center.Y - glyph.ActualHeight() / 2;
-        if (std::abs(dx) < .01 && std::abs(dy) < .01) return;
-        double x = dx + (shift ? shift.X() : 0);
-        double y = dy + (shift ? shift.Y() : 0);
-        if (!std::isfinite(x) || !std::isfinite(y) ||
-            std::abs(x) > border.ActualWidth() / 2 ||
-            std::abs(y) > border.ActualHeight() / 2 ||
-            (std::abs(x) < .01 && std::abs(y) < .01)) {
-            restore(glyph);
-            return;
-        }
-        if (!shift) {
-            auto local = glyph.ReadLocalValue(UIElement::RenderTransformProperty());
-            unset = local == DependencyProperty::UnsetValue();
-            if (!unset && (!local || !local.try_as<Media::MatrixTransform>())) return;
-            auto original = glyph.RenderTransform();
-            if (original) {
-                auto matrix = original.try_as<Media::MatrixTransform>();
-                if (!matrix) return;
-                auto m = matrix.Matrix();
-                if (m.M11 != 1 || m.M22 != 1 || m.M12 || m.M21 || m.OffsetX || m.OffsetY) return;
-            }
-            previous = original;
-            shift = Media::TranslateTransform();
-            glyph.RenderTransform(shift);
-        }
-        shift.X(x);
-        shift.Y(y);
     }
 };
 } // namespace prismChevron
+
+namespace prismReflow {
+using Element = FrameworkElement;
+
+// The inline repeater starts just inside the glass and ends at its right
+// edge. Only the trailing tray changes width when a status item appears.
+// Track the unconsumed change, so reversing direction starts at the last
+// presented position rather than at either old layout endpoint.
+struct Geometry {
+    double left, width, tray, dpi;
+};
+struct Transition {
+    Geometry target{};
+    double dx=0, dw=0, dt=0;
+    double elapsed=0;
+    static constexpr double duration=.18;
+    double remaining() const {
+        double t=std::max(0.,1-elapsed/duration);
+        return t*t*t;
+    }
+    bool start(Geometry next) {
+        auto old=target;
+        target=next;
+        double k=remaining();
+        dx=dx*k+old.left-next.left;
+        dw=dw*k+old.width-next.width;
+        dt=dt*k+old.tray-next.tray;
+        elapsed=0;
+        // Skip startup, monitor changes, overflow and non-centred layouts.
+        if(old.dpi!=next.dpi || old.tray<=0 || next.tray<=0 ||
+           next.width<=next.tray || old.width<=old.tray ||
+           std::abs(dx+dw*.5)>1.5 || std::abs(dw-dt)>1.5 || std::abs(dw)>next.width*.14 ||
+           std::abs(dt)>next.tray*.16 ||
+           (std::abs(dx)<.01 && std::abs(dw)<.01 && std::abs(dt)<.01)){
+            dx=dw=dt=0;
+            return false;
+        }
+        return true;
+    }
+};
+
+// Never displace shell transforms, bindings or another mod's transform.
+struct Layer {
+    winrt::weak_ref<Element> element;
+    Media::CompositeTransform motion{nullptr};
+    Media::Transform previous{nullptr};
+    bool unset=false;
+    bool claim(Element const& e) {
+        if(!e || e.RenderTransformOrigin().X!=0)return false;
+        if(motion)return element.get()==e && e.RenderTransform()==motion;
+        auto local=e.ReadLocalValue(UIElement::RenderTransformProperty());
+        unset=local==DependencyProperty::UnsetValue();
+        if(!unset && local && !local.try_as<Media::Transform>())return false;
+        auto prior=e.RenderTransform();
+        if(prior){
+            auto matrix=prior.try_as<Media::MatrixTransform>();
+            if(!matrix)return false;
+            auto m=matrix.Matrix();
+            if(m.M11!=1 || m.M22!=1 || m.M12 || m.M21 || m.OffsetX || m.OffsetY)return false;
+        }
+        element=winrt::make_weak(e);
+        previous=prior;
+        motion=Media::CompositeTransform();
+        e.RenderTransform(motion);
+        return e.RenderTransform()==motion;
+    }
+    void clear() noexcept {
+        if(!motion)return;
+        try {
+            if(auto e=element.get(); e && e.RenderTransform()==motion){
+                if(unset)e.ClearValue(UIElement::RenderTransformProperty());
+                else e.RenderTransform(previous);
+            }
+        }catch(...){}
+        motion=nullptr;
+        previous=nullptr;
+    }
+};
+
+struct Row {
+    Transition change;
+    Layer glass,items;
+    struct Group {
+        Layer layer;
+        double fraction;
+    };
+    std::vector<Group> groups;
+    bool active=false;
+    std::chrono::steady_clock::time_point stamp{};
+    void finish() noexcept {
+        active=false;
+        change.elapsed=Transition::duration;
+        glass.clear();items.clear();
+        for(auto& g:groups)g.layer.clear();
+        groups.clear();
+    }
+    // Distribute the residual over the gaps. Keep the chevron attached to
+    // the app row, the desktop cap attached to the right edge, and all
+    // glyphs at their native aspect ratio, including on a rapid reversal.
+    bool collectGroups(Element const& tray) {
+        using Tree=Media::VisualTreeHelper;
+        auto grid=tray.FindName(L"SystemTrayFrameGrid").try_as<Element>();
+        if(!grid){
+            // A ControlTemplate has its own XAML namescope.
+            for(int i=0;i<Tree::GetChildrenCount(tray);++i){
+                auto child=Tree::GetChild(tray,i).try_as<Element>();
+                if(child && child.Name()==L"SystemTrayFrameGrid"){grid=child;break;}
+            }
+        }
+        if(!grid || std::abs(grid.ActualWidth()-change.target.tray)>1.5)return false;
+        for(auto& g:groups)g.layer.clear();
+        groups.clear();
+        int count=Tree::GetChildrenCount(grid);
+        for(int i=0;i<count;++i){
+            auto child=Tree::GetChild(grid,i).try_as<Element>();
+            if(!child || child.Visibility()!=Visibility::Visible || child.ActualWidth()<=0)continue;
+            double center=child.TransformToVisual(grid).TransformPoint({float(child.ActualWidth()/2),0}).X;
+            if(child.Name()==L"NotifyIconStack")continue;
+            auto& group=groups.emplace_back();
+            group.fraction=child.Name()==L"ShowDesktopStack"?1.:
+                std::clamp(center/change.target.tray,0.,1.);
+            if(!group.layer.claim(child))return false;
+        }
+        return !groups.empty();
+    }
+    void paint() {
+        double k=change.remaining();
+        double x=change.dx*k;
+        // Slide the entire row, including the divider. Never resize the
+        // launched application or restart its hover spring on a width change.
+        items.motion.TranslateX(x);
+        glass.motion.TranslateX(x);
+        glass.motion.ScaleX(1+change.dw*k/change.target.width);
+        for(auto& g:groups)g.layer.motion.TranslateX(change.dt*k*g.fraction);
+    }
+    bool advance() noexcept {
+        if(!active)return false;
+        auto now=std::chrono::steady_clock::now();
+        change.elapsed+=std::chrono::duration<double>(now-stamp).count();
+        stamp=now;
+        if(change.elapsed<Transition::duration){
+            try{paint();return true;}catch(...){}
+        }
+        finish();
+        return false;
+    }
+    void resize(Element const& row,Element const& surface,Element const& tray,double dpi) {
+        auto margin=row.Margin();
+        if(!surface || !tray || row.ActualHeight()<=0 ||
+           margin.Left<=0 || std::abs(margin.Left+margin.Right)>.01 ||
+           row.FlowDirection()!=FlowDirection::LeftToRight ||
+           std::abs(row.ActualWidth()+margin.Left-surface.Margin().Left-surface.ActualWidth())>1.5){
+            finish();change={};return;
+        }
+        Geometry g{margin.Left,surface.ActualWidth(),tray.ActualWidth(),dpi};
+        if(!change.start(g) || !items.claim(row) || !glass.claim(surface) || !collectGroups(tray)){
+            finish();return;
+        }
+        stamp=std::chrono::steady_clock::now();
+        active=true;
+        paint();
+    }
+};
+} // namespace prismReflow
 
 namespace prism {
 using F=FrameworkElement;
@@ -9716,7 +9884,15 @@ struct Node {
     bool boxValid=false;
     FrameworkElement::LayoutUpdated_revoker layoutRevoker{};
     std::unique_ptr<prismChevron::Alignment> chevron;
+    std::unique_ptr<prismReflow::Row> row;
+    HWND rowHost=nullptr;
+    double rowWidth=0;
     void release() noexcept {
+        if(row){
+            layoutRevoker.revoke();
+            row->finish();
+            row.reset();
+        }
         if(chevron)try{
             layoutRevoker.revoke();
             chevron->restore(weak.get());
@@ -9931,6 +10107,54 @@ void inspect(F const& e,int depth,Probe& p,bool chevron=false) {
         if(child)inspect(child.try_as<F>(),depth+1,p,chevron);
     }
 }
+// LayoutUpdated sees the final margins, unlike SizeChanged which can run
+// before the width expression has repositioned the dock. The steady path
+// reads just the repeater width once per layout, not once per button.
+void rowLayout(Node& node) noexcept {
+    if(!node.row || !enabled || shuttingDown)return;
+    try {
+        auto row=node.weak.get();
+        if(!row)return;
+        double width=row.ActualWidth();
+        if(width==node.rowWidth)return;
+        auto root=row.XamlRoot();
+        if(!root || width<=0){
+            node.row->finish();node.row->change={};node.rowWidth=0;
+            return;
+        }
+        F surface{nullptr},tray{nullptr};
+        for(auto const& [id,n]:nodes){
+            if(n->kind!=L"surface" && n->kind!=L"tray")continue;
+            auto e=n->weak.get();
+            if(!e || e.XamlRoot()!=root || e.Visibility()!=Visibility::Visible)continue;
+            if(n->kind==L"surface")surface=e;
+            else tray=e;
+        }
+        if(!surface || !tray)return;
+        auto margin=row.Margin();
+        if(margin.Left<=0 || std::abs(margin.Left+margin.Right)>.01 ||
+           std::abs(width+margin.Left-surface.Margin().Left-surface.ActualWidth())>1.5)return;
+        for(auto h:g_taskbarSurfaceSubclassedWindows){
+            if(!belongsToHost(node,root,h))continue;
+            node.rowWidth=width;
+            node.rowHost=h;
+            node.row->resize(row,surface,tray,root.RasterizationScale());
+            ++geometryRevision;
+            if(node.row->active)requestFrame(h);
+            break;
+        }
+    }catch(...){node.row->finish();}
+}
+bool advanceRows(HWND h) noexcept {
+    bool running=false;
+    for(auto const& [id,n]:nodes){
+        if(!n->row || !n->row->active || n->rowHost!=h)continue;
+        running|=n->row->advance();
+        ++geometryRevision;
+        ++anchorRevision;
+    }
+    return running;
+}
 void observe(ElementId id, F const& e) noexcept {
     if(prismConfig::host != prismConfig::Host::Explorer) return;
     try {
@@ -9951,7 +10175,7 @@ void observe(ElementId id, F const& e) noexcept {
         else if(cls==L"Taskbar.TaskbarBackground"){
             auto name=e.Name();
             if(name==L"HoverFlyoutBackgroundControl")kind=L"preview";
-            else if(debug && name==L"BackgroundControl")kind=L"surface";
+            else if(name==L"BackgroundControl")kind=L"surface";
             else return;
         }
         else if(cls==L"SystemTray.Stack"){
@@ -9963,7 +10187,10 @@ void observe(ElementId id, F const& e) noexcept {
         else {
             // Names are read once and only for classes which still need them.
             auto name=e.Name();
-            if(name==L"InnerTextBlock" && e.try_as<Controls::TextBlock>()){
+            if(name==L"TaskbarFrameRepeater"){
+                if(!debug && (!enabled || Wh_GetIntSetting(L"MeasureOnly")))return;
+                kind=L"repeater";
+            }else if(name==L"InnerTextBlock" && e.try_as<Controls::TextBlock>()){
                 chevronGrid=prismChevron::containerFor(e);
                 if(!chevronGrid || !Wh_GetIntSetting(L"Layout.GridIcon") ||
                    Wh_GetIntSetting(L"MeasureOnly"))return;
@@ -9976,14 +10203,20 @@ void observe(ElementId id, F const& e) noexcept {
                 if(!e.try_as<Controls::Image>())return;
                 kind=L"image";
             }else if(debug){
-                if(name==L"TaskbarFrameRepeater")kind=L"repeater";
-                else if(name==L"SystemTrayFrameGrid")kind=L"traygrid";
+                if(name==L"SystemTrayFrameGrid")kind=L"traygrid";
                 else if(name==L"TimeInnerTextBlock")kind=L"time";
                 else if(name==L"DateInnerTextBlock")kind=L"date";
                 else return;
             }else return;
         }
         auto n=std::make_shared<Node>(); n->weak=winrt::make_weak(e); n->kind=std::move(kind);
+        if(n->kind==L"repeater" && enabled && !Wh_GetIntSetting(L"MeasureOnly")){
+            n->row=std::make_unique<prismReflow::Row>();
+            n->layoutRevoker=e.LayoutUpdated(winrt::auto_revoke,
+                [weak=std::weak_ptr<Node>(n)](auto&&,auto&&) noexcept {
+                    if(auto node=weak.lock())rowLayout(*node);
+                });
+        }
         if(chevronGrid){
             n->chevron=std::make_unique<prismChevron::Alignment>(chevronGrid);
             n->layoutRevoker=e.LayoutUpdated(winrt::auto_revoke,
@@ -10274,6 +10507,7 @@ void tick(HWND h) noexcept {
         if(!ready)ready=now+850;
         RECT screen{};POINT pt{};
         if(!GetWindowRect(h,&screen))return;
+        bool rowPending=advanceRows(h);
         if (quickSettings::Enabled()) {
             if(!anchorPerfStart)anchorPerfStart=now;
             updateQuickSettingsAnchor(h);
@@ -10292,7 +10526,7 @@ void tick(HWND h) noexcept {
             GetCursorPos(&pt) && PtInRect(&screen,pt) &&
             MonitorFromPoint(pt,MONITOR_DEFAULTTONULL)==MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST) &&
             screen.right-screen.left>screen.bottom-screen.top;
-        bool desktopPending=updateDesktop(h,screen,pt,inHost);
+        bool desktopPending=updateDesktop(h,screen,pt,inHost) || rowPending;
         const bool inside=enabled && inHost;
         bool report=debug && now>=ready && lastReport==0 && (!inside || now-ready>=3000);
         if(debug && sample.phase){
@@ -12244,11 +12478,13 @@ using namespace prism;
             L"MaxWidth={{pdWidth>0?pdWidth:skip()}}"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid",{
             L"Padding={{$Inline?0:`9,0,0,0`}}"}},
+        // Move the row once. Updating Margin on each child independently
+        // triggers the shell's delayed button reposition animation, but the
+        // inline tray moves immediately. The two margins cancel in Measure.
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater",{
             L"HorizontalAlignment={{$Inline?`Left`:skip()}}",
+            L"Margin={{$Inline?$Offset+7:skip()}},0,{{$Inline?-($Offset+7):skip()}},0",
             L"MaxWidth={{$Inline?max(10,pdWidth-7):skip()}}",L"ActualWidth=>pdItems"}},
-        {L"Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.ExperienceToggleButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskListButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.AugmentedEntryPointButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskbarExtensionElement, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.OverflowToggleButton",{
-            L"Margin={{$Inline?$Offset+7:skip()}},0,{{$Inline?-($Offset+7):skip()}},0"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground",{
             L"Margin={{$Inline?$Offset:-9}},2,0,2"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid",{
