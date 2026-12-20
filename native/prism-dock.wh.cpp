@@ -9580,6 +9580,80 @@ Controls::Grid containerFor(FrameworkElement const& glyph) {
     return nullptr;
 }
 
+// Observe the shell's checked state, including dismissals by Escape or an
+// outside click. Only the private FontIcon owns the rotation. The presenter
+// can have its own animated origin, padding and drag translation.
+struct Spin {
+    Media::RotateTransform rotation;
+    Media::Animation::Storyboard story{nullptr};
+    VisualStateGroup::CurrentStateChanged_revoker changed{};
+    bool open=false;
+
+    static int state(winrt::hstring const& name) {
+        if(name==L"Checked" || name==L"CheckedNormal" ||
+           name==L"CheckedPointerOver" || name==L"CheckedPressed")return 1;
+        if(name==L"Unchecked" || name==L"Normal" ||
+           name==L"PointerOver" || name==L"Pressed")return 0;
+        return -1;
+    }
+    void stopRotation() noexcept {
+        if(story)try{story.Stop();}catch(...){}
+        story=nullptr;
+    }
+    ~Spin(){changed.revoke();stopRotation();}
+
+    void turn(int next) noexcept {
+        if(next<0 || open==(next!=0))return;
+        open=next!=0;
+        const double to=open?90.:0.;
+        try {
+            const double from=rotation.Angle();
+            stopRotation();
+            rotation.Angle(to);
+            if(std::abs(from-to)<.01)return;
+            using namespace Media::Animation;
+            DoubleAnimation angle;
+            angle.From(from);
+            angle.To(to);
+            angle.Duration(DurationHelper::FromTimeSpan(std::chrono::milliseconds(160)));
+            CubicEase ease;
+            ease.EasingMode(EasingMode::EaseInOut);
+            angle.EasingFunction(ease);
+            Storyboard::SetTarget(angle,rotation);
+            Storyboard::SetTargetProperty(angle,L"Angle");
+            story=Storyboard();
+            story.Children().Append(angle);
+            story.Begin();
+        }catch(...){stopRotation();}
+    }
+
+    static std::shared_ptr<Spin> attach(Controls::Grid const& grid,Controls::FontIcon const& icon) {
+        for(auto const& group:VisualStateManager::GetVisualStateGroups(grid)){
+            bool checked=false;
+            for(auto const& item:group.States()){
+                if(state(item.Name())==1){checked=true;break;}
+            }
+            if(!checked)continue;
+            auto spin=std::make_shared<Spin>();
+            auto current=group.CurrentState();
+            spin->open=current && state(current.Name())==1;
+            spin->rotation.Angle(spin->open?90.:0.);
+            icon.RenderTransformOrigin({.5f,.5f});
+            icon.RenderTransform(spin->rotation);
+            spin->changed=group.CurrentStateChanged(winrt::auto_revoke,
+                [weak=std::weak_ptr<Spin>(spin)](auto&&,VisualStateChangedEventArgs const& args) noexcept {
+                    try{
+                        auto self=weak.lock();
+                        auto next=args.NewState();
+                        if(self && next)self->turn(state(next.Name()));
+                    }catch(...){}
+                });
+            return spin;
+        }
+        return {};
+    }
+};
+
 // The shell can animate the presenter independently of the hover border.
 // Draw the four squares inside the border so both use the same transform
 // on every compositor frame, even when no LayoutUpdated event is raised.
@@ -9589,11 +9663,15 @@ struct Alignment {
     Controls::FontIcon icon{nullptr};
     winrt::Windows::Foundation::IInspectable priorOpacity{nullptr};
     bool updating = false;
+    bool animate;
+    std::shared_ptr<Spin> spin;
 
-    explicit Alignment(Controls::Grid const& grid) : container(winrt::make_weak(grid)) {}
+    explicit Alignment(Controls::Grid const& grid, bool motion)
+        : container(winrt::make_weak(grid)), animate(motion) {}
 
     void restore(FrameworkElement const& glyph) noexcept {
         if (!icon) return;
+        spin.reset();
         auto owned = std::exchange(icon, nullptr);
         try {
             if (glyph && glyph.Opacity() == 0) {
@@ -9659,6 +9737,7 @@ struct Alignment {
             icon = centered;
             try {
                 child.Child(centered);
+                if(animate)try{spin=Spin::attach(grid,centered);}catch(...){}
                 // Preserve the native presenter, its measured width and input.
                 text.Opacity(0);
                 if (text.Opacity() != 0) restore(glyph);
@@ -10218,7 +10297,7 @@ void observe(ElementId id, F const& e) noexcept {
                 });
         }
         if(chevronGrid){
-            n->chevron=std::make_unique<prismChevron::Alignment>(chevronGrid);
+            n->chevron=std::make_unique<prismChevron::Alignment>(chevronGrid,enabled);
             n->layoutRevoker=e.LayoutUpdated(winrt::auto_revoke,
                 [weak=std::weak_ptr<Node>(n)](auto&&,auto&&) noexcept {
                     try{

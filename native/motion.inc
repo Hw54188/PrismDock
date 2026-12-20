@@ -471,7 +471,7 @@ void observe(ElementId id, F const& e) noexcept {
                 });
         }
         if(chevronGrid){
-            n->chevron=std::make_unique<prismChevron::Alignment>(chevronGrid);
+            n->chevron=std::make_unique<prismChevron::Alignment>(chevronGrid,enabled);
             n->layoutRevoker=e.LayoutUpdated(winrt::auto_revoke,
                 [weak=std::weak_ptr<Node>(n)](auto&&,auto&&) noexcept {
                     try{
