@@ -480,7 +480,7 @@ void observe(ElementId id, F const& e) noexcept {
                         if(!root)return;
                         for(auto h:g_taskbarSurfaceSubclassedWindows){
                             if(!belongsToHost(*node,root,h))continue;
-                            if(enabled && before>0 && !hostMotion[h].trackUntil)
+                            if(enabled && before>0)
                                 hostMotion[h].beginReflow(GetTickCount64());
                             requestFrame(h);
                             break;

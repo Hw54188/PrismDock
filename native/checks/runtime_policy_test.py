@@ -117,10 +117,12 @@ int main(){
     for(int i=0;i<4;++i)state.finishFrame(now+=16,false);
     assert(!state.trackUntil);
     state.beginReflow(now);
-    state.beginReflow(now+=800);
-    state.finishFrame(now+=250,true);
+    // A second resize just before timeout gets its own observation window.
+    state.beginReflow(now+=950);
+    now+=100;
+    for(int i=0;i<4;++i)state.finishFrame(now+=16,false);
     assert(state.trackUntil);
-    state.finishFrame(now+=800,true);
+    state.finishFrame(now+=850,true);
     assert(!state.trackUntil);
     schedule(bar,false,false);
     assert(interval==0);
