@@ -48,12 +48,8 @@ version_match = re.search(r"(?m)^// @version\s+(\S+)", metadata)
 assert version_match, "metadata.inc has no version"
 version = version_match.group(1)
 
-engine = (lines(621, 641) + lines(11527, 11532) + '''
-void PromptToRestartExplorer(HRESULT hr) {
-    Wh_Log(L"XAML activation failed: %08X. No process will be restarted.",hr);
-    Wh_SetIntValue(L"ActivationError", static_cast<int>(hr));
-}
-''' + lines(11617, 21505) + part("style.inc") + lines(21630, 22329))
+engine = (lines(621, 641) + lines(11527, 11532) + lines(11617, 21505) +
+          part("style.inc") + lines(21630, 22329))
 
 
 def replace(find, sub):
@@ -62,8 +58,48 @@ def replace(find, sub):
     engine = engine.replace(find, sub)
 
 
-replace('            HRESULT hr = service->AdviseVisualTreeChange(watcher);',
-        '            Wh_SetIntValue(L"ActivationError",0);\n            HRESULT hr = service->AdviseVisualTreeChange(watcher);')
+# Publish the watcher before XAML can deliver the first element on another thread.
+start = engine.index('\n\n    // winrt::check_hresult(m_XamlDiagnostics.as<IVisualTreeService3>()')
+end = engine.index('\n}\n\nVisualTreeWatcher::~', start)
+replace(engine[start:end], '')
+replace('    void UnadviseVisualTreeChange();', '''    void Start();
+    void WaitForActivation();
+    void Retire() { m_retired = true; }
+    void UnadviseVisualTreeChange();''')
+replace('    void RecordCallbackThread();', '''    void RecordCallbackThread();
+    void Advise() noexcept;
+    void ConfirmTaskbar(wux::FrameworkElement const& element) noexcept;
+    winrt::handle m_worker;
+    std::atomic<bool> m_retired{false};
+    std::atomic<bool> m_needsUnadvise{false};
+    std::atomic<bool> m_checkTaskbar{false};''')
+replace('    Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");',
+        '''    if (!m_needsUnadvise.exchange(false)) return;
+    Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");''')
+replace('        ExchangeVisualTreeWatcher(winrt::make_self<VisualTreeWatcher>(site));',
+        '''        auto watcher = winrt::make_self<VisualTreeWatcher>(site);
+        ExchangeVisualTreeWatcher(watcher);
+        watcher->Start();''')
+replace('    std::swap(g_visualTreeWatcher, watcher);',
+        '''    if (g_visualTreeWatcher) g_visualTreeWatcher->Retire();
+    std::swap(g_visualTreeWatcher, watcher);''')
+replace('    RecordCallbackThread();', '''    if (m_retired.load()) return S_OK;
+    const bool checkTaskbar = m_checkTaskbar.load();
+    RecordCallbackThread();''')
+replace('                    ApplyCustomizations(elementId, frameworkElement, element.Type);',
+        '''                    ApplyCustomizations(elementId, frameworkElement, element.Type);
+                    if (checkTaskbar) ConfirmTaskbar(frameworkElement);''')
+replace('        watcher->UnadviseVisualTreeChange();',
+        '''        watcher->WaitForActivation();
+        watcher->UnadviseVisualTreeChange();''')
+replace('    HRESULT hr = InjectWindhawkTAP();\n    if (FAILED(hr)) {',
+        '''    const auto errorKey = quickSettings::shellHost ? L"QuickSettingsActivationError" : L"ActivationError";
+    Wh_SetIntValue(errorKey, E_PENDING);
+    if (!quickSettings::shellHost) Wh_SetIntValue(L"DockLiveAfterAdvise", 0);
+    HRESULT hr = InjectWindhawkTAP();
+    if (FAILED(hr)) {
+        Wh_SetIntValue(errorKey, hr);
+        g_initialized = false;''')
 replace('struct ThemeTargetStyles {',
         'namespace prismMaterial {\n' + material_policy.runtime_tables() +
         part("material_runtime.inc") + '}  // namespace prismMaterial\n' +
@@ -213,7 +249,7 @@ if capture:
 engine += lines8(21771, 21803) + "\n"
 if test:
     engine += part("start/probe.inc")
-engine += part("start/start.inc") + part("mod.inc")
+engine += part("start/start.inc") + part("watcher.inc") + part("mod.inc")
 
 code = (metadata + unified_settings.metadata() +
         ("#define PRISM_PROBE\n" if test else "") +

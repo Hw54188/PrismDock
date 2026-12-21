@@ -5,7 +5,7 @@
 Prism Dock 是一个 [Windhawk](https://windhawk.net/) Mod，为 Windows 11 的任务栏、开始菜单和快速设置加上棱镜式玻璃效果。三个区域可以单独开关，并保留系统原生按钮、菜单和点击区域。在居中任务栏的玻璃两侧右键单击空白处，都能打开 Windows 的「任务管理器」和「任务栏设置」菜单。
 
 > [!IMPORTANT]
-> **兼容性：** Prism Dock 0.6.4 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。
+> **兼容性：** Prism Dock 0.6.5 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。
 
 [查看完整源码](native/prism-dock.wh.cpp) · [下载当前单文件源码](https://raw.githubusercontent.com/Hw54188/PrismDock/main/native/prism-dock.wh.cpp) · [反馈问题](https://github.com/Hw54188/PrismDock/issues)
 
@@ -72,7 +72,7 @@ Windhawk 入口和按进程更新逻辑位于 [mod.inc](native/mod.inc)，[confi
 
 ## 许可与来源
 
-按 [GNU GPL v3.0](LICENSE) 发布，标识为 `GPL-3.0-only`。Prism Dock 0.6.4（2026-12-21）修改了原有的窗口接入、XAML 样式和画刷逻辑，加入 Dock 布局、悬停动画、玻璃折射、快速设置定位、统一设置，以及英文与简体中文本地化。
+按 [GNU GPL v3.0](LICENSE) 发布，标识为 `GPL-3.0-only`。Prism Dock 0.6.5（2026-12-21）修改了原有的窗口接入、XAML 样式和画刷逻辑，加入 Dock 布局、悬停动画、玻璃折射、快速设置定位、统一设置，以及英文与简体中文本地化。
 
 - m417z 的 [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) 和 [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler) 提供上游基础，仓库保留两份固定版本的源码与原始署名。
 - XAML 观察与画刷实现源自 [TranslucentTB ExplorerTAP](https://github.com/TranslucentTB/TranslucentTB/tree/release/ExplorerTAP)。

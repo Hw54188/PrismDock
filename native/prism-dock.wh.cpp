@@ -4,7 +4,7 @@
 // @name:zh-CN      棱镜 Dock
 // @description     Prism glass for the Windows 11 taskbar, Start menu and Quick Settings in one Windhawk mod
 // @description:zh-CN 一体式棱镜玻璃：任务栏 Dock、开始菜单与快速设置统一由一个 Windhawk 模块控制
-// @version         0.6.4
+// @version         0.6.5
 // @author          Prism Dock local project
 // @include         explorer.exe
 // @include         ShellHost.exe
@@ -976,11 +976,6 @@ std::atomic<bool> g_initialized;
 thread_local bool g_initializedForThread;
 
 
-void PromptToRestartExplorer(HRESULT hr) {
-    Wh_Log(L"XAML activation failed: %08X. No process will be restarted.",hr);
-    Wh_SetIntValue(L"ActivationError", static_cast<int>(hr));
-}
-
 // An InstanceHandle is the address of an interface on the element, so it names
 // an element only for as long as that element lives: an element allocated over
 // a destroyed one is reported under the same handle. Everything the mod records
@@ -1105,6 +1100,9 @@ public:
 
     ~VisualTreeWatcher();
 
+    void Start();
+    void WaitForActivation();
+    void Retire() { m_retired = true; }
     void UnadviseVisualTreeChange();
 
     void ReleaseDiagnosticsReference(InstanceHandle handle);
@@ -1118,6 +1116,12 @@ private:
     HRESULT STDMETHODCALLTYPE OnElementStateChanged(InstanceHandle element, VisualElementState elementState, LPCWSTR context) noexcept override;
 
     void RecordCallbackThread();
+    void Advise() noexcept;
+    void ConfirmTaskbar(wux::FrameworkElement const& element) noexcept;
+    winrt::handle m_worker;
+    std::atomic<bool> m_retired{false};
+    std::atomic<bool> m_needsUnadvise{false};
+    std::atomic<bool> m_checkTaskbar{false};
 
     wf::IInspectable FromHandle(InstanceHandle handle)
     {
@@ -1146,33 +1150,6 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
     if (FAILED(hr)) {
         Wh_Log(L"IXamlDiagnosticsTestHooks is unavailable, elements will be leaked: %08X", hr);
     }
-
-    // winrt::check_hresult(m_XamlDiagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(this));
-
-    // Calling AdviseVisualTreeChange from the current thread causes the app to
-    // hang in Advising::RunOnUIThread sometimes. Creating a new thread and
-    // calling it from there fixes it.
-    HANDLE thread = CreateThread(
-        nullptr, 0,
-        [](LPVOID lpParam) -> DWORD {
-            auto watcher = reinterpret_cast<VisualTreeWatcher*>(lpParam);
-            auto service = watcher->m_XamlDiagnostics.as<IVisualTreeService3>();
-            g_reportCompositionDiagAsDisabled = true;
-            Wh_SetIntValue(L"ActivationError",0);
-            HRESULT hr = service->AdviseVisualTreeChange(watcher);
-            g_reportCompositionDiagAsDisabled = false;
-            watcher->Release();
-            if (FAILED(hr)) {
-                Wh_Log(L"AdviseVisualTreeChange failed with error %08X", hr);
-                PromptToRestartExplorer(hr);
-            }
-            return 0;
-        },
-        this, 0, nullptr);
-    if (thread) {
-        AddRef();
-        CloseHandle(thread);
-    }
 }
 
 VisualTreeWatcher::~VisualTreeWatcher()
@@ -1182,6 +1159,7 @@ VisualTreeWatcher::~VisualTreeWatcher()
 
 void VisualTreeWatcher::UnadviseVisualTreeChange()
 {
+    if (!m_needsUnadvise.exchange(false)) return;
     Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");
     HRESULT hr = m_XamlDiagnostics.as<IVisualTreeService3>()->UnadviseVisualTreeChange(this);
     if (FAILED(hr)) {
@@ -1233,6 +1211,8 @@ void VisualTreeWatcher::RecordCallbackThread()
 
 HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation relation, VisualElement element, VisualMutationType mutationType) try
 {
+    if (m_retired.load()) return S_OK;
+    const bool checkTaskbar = m_checkTaskbar.load();
     RecordCallbackThread();
 
     Wh_Log(L"========================================");
@@ -1280,6 +1260,7 @@ HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation relation, Visu
                 else
                 {
                     ApplyCustomizations(elementId, frameworkElement, element.Type);
+                    if (checkTaskbar) ConfirmTaskbar(frameworkElement);
                 }
             }
             else
@@ -1370,6 +1351,7 @@ winrt::com_ptr<VisualTreeWatcher> GetVisualTreeWatcher()
 winrt::com_ptr<VisualTreeWatcher> ExchangeVisualTreeWatcher(winrt::com_ptr<VisualTreeWatcher> watcher)
 {
     AcquireSRWLockExclusive(&g_visualTreeWatcherLock);
+    if (g_visualTreeWatcher) g_visualTreeWatcher->Retire();
     std::swap(g_visualTreeWatcher, watcher);
     ReleaseSRWLockExclusive(&g_visualTreeWatcherLock);
     return watcher;
@@ -1390,7 +1372,9 @@ HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
         // Decrease refcount increased by InitializeXamlDiagnosticsEx.
         FreeLibrary(GetCurrentModuleHandle());
 
-        ExchangeVisualTreeWatcher(winrt::make_self<VisualTreeWatcher>(site));
+        auto watcher = winrt::make_self<VisualTreeWatcher>(site);
+        ExchangeVisualTreeWatcher(watcher);
+        watcher->Start();
     }
 
     return S_OK;
@@ -12724,6 +12708,7 @@ void UninitializeForCurrentThread() {
 winrt::com_ptr<VisualTreeWatcher> UninitializeSettingsAndTap() {
     auto watcher = ExchangeVisualTreeWatcher(nullptr);
     if (watcher) {
+        watcher->WaitForActivation();
         watcher->UnadviseVisualTreeChange();
     }
 
@@ -12806,8 +12791,13 @@ void InitializeSettingsAndTap() {
         return;
     }
 
+    const auto errorKey = quickSettings::shellHost ? L"QuickSettingsActivationError" : L"ActivationError";
+    Wh_SetIntValue(errorKey, E_PENDING);
+    if (!quickSettings::shellHost) Wh_SetIntValue(L"DockLiveAfterAdvise", 0);
     HRESULT hr = InjectWindhawkTAP();
     if (FAILED(hr)) {
+        Wh_SetIntValue(errorKey, hr);
+        g_initialized = false;
         Wh_Log(L"Error %08X", hr);
     }
 }
@@ -13537,6 +13527,102 @@ void uninitialize(){
     },w);
 }
 }  // namespace prismStart
+
+// XAML may install the callback and then fail while enumerating other roots.
+// Keep that HRESULT separate from the health of the live taskbar subscription.
+void VisualTreeWatcher::Start() {
+    AcquireSRWLockShared(&g_visualTreeWatcherLock);
+    if (g_visualTreeWatcher.get() == this) {
+        // Advise dispatches synchronously to the UI threads, including SetSite's.
+        // Keep the DLL mapped even if the UI dispatcher outlasts the teardown timeout.
+        HMODULE module = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, L"", &module)) {
+            AddRef();
+            m_worker.attach(CreateThread(nullptr, 0, [](LPVOID param) -> DWORD {
+                auto watcher = static_cast<VisualTreeWatcher*>(param);
+                watcher->Advise();
+                watcher->Release();
+                FreeLibraryAndExitThread(GetCurrentModuleHandle(), 0);
+            }, this, 0, nullptr));
+        }
+        if (!m_worker) {
+            HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
+            Wh_SetIntValue(quickSettings::shellHost ? L"QuickSettingsActivationError" : L"ActivationError", hr);
+            if (module) {
+                Release();
+                FreeLibrary(module);
+            }
+        }
+    }
+    ReleaseSRWLockShared(&g_visualTreeWatcherLock);
+}
+
+void VisualTreeWatcher::WaitForActivation() {
+    // Only Windhawk teardown waits, never SetSite or a XAML callback.
+    if (m_worker && WaitForSingleObject(m_worker.get(), kUnadvisedVisualTreeWatcherWaitTimeout) != WAIT_OBJECT_0)
+        Wh_Log(L"XAML activation still pending on teardown");
+}
+
+void VisualTreeWatcher::Advise() noexcept {
+    if (m_retired.load()) return;
+    HRESULT hr;
+    try {
+        auto service = m_XamlDiagnostics.as<IVisualTreeService3>();
+        g_reportCompositionDiagAsDisabled = true;
+        hr = service->AdviseVisualTreeChange(this);
+        // Never replay a partially delivered tree. Retry an empty enumeration
+        // only once, after the service confirms it removed our subscription.
+        if (hr == E_UNEXPECTED && !m_retired.load() && GetCallbackThreadIds().empty() &&
+            SUCCEEDED(service->UnadviseVisualTreeChange(this))) {
+            if (m_retired.load()) {
+                g_reportCompositionDiagAsDisabled = false;
+                return;
+            }
+            Wh_Log(L"Retrying empty XAML enumeration");
+            hr = service->AdviseVisualTreeChange(this);
+        }
+        m_needsUnadvise = true;
+    } catch (...) {
+        hr = winrt::to_hresult();
+    }
+    g_reportCompositionDiagAsDisabled = false;
+
+    AcquireSRWLockShared(&g_visualTreeWatcherLock);
+    const bool current = g_visualTreeWatcher.get() == this;
+    if (current) {
+        const bool shell = quickSettings::shellHost;
+        Wh_SetIntValue(shell ? L"QuickSettingsAdviseResult" : L"DockAdviseResult", hr);
+        Wh_SetIntValue(shell ? L"QuickSettingsActivationError" : L"ActivationError", FAILED(hr) ? hr : S_OK);
+        if (FAILED(hr)) Wh_Log(L"AdviseVisualTreeChange returned %08X", hr);
+        m_checkTaskbar = !shell && hr == E_UNEXPECTED;
+    }
+    ReleaseSRWLockShared(&g_visualTreeWatcherLock);
+    if (!current) UnadviseVisualTreeChange();
+}
+
+void VisualTreeWatcher::ConfirmTaskbar(wux::FrameworkElement const& element) noexcept try {
+    // Only a new, successfully processed Add on the actual Dock root counts.
+    auto root = element.XamlRoot();
+    if (!root || prism::nodes.empty()) return;
+    bool surface = false, tray = false;
+    for (const auto& [id, node] : prism::nodes) {
+        if (node->kind != L"surface" && node->kind != L"tray") continue;
+        auto e = node->weak.get();
+        if (!e || e.XamlRoot() != root) continue;
+        surface |= node->kind == L"surface";
+        tray |= node->kind == L"tray";
+    }
+    if (!surface || !tray || !m_checkTaskbar.exchange(false)) return;
+    AcquireSRWLockShared(&g_visualTreeWatcherLock);
+    if (g_visualTreeWatcher.get() == this) {
+        Wh_Log(L"Live Dock XAML updates confirmed after incomplete enumeration");
+        Wh_SetIntValue(L"DockLiveAfterAdvise", 1);
+        Wh_SetIntValue(L"ActivationError", S_OK);
+    }
+    ReleaseSRWLockShared(&g_visualTreeWatcherLock);
+} catch (...) {
+    Wh_Log(L"Checking taskbar XAML root failed: %08X", winrt::to_hresult());
+}
 
 // One Windhawk entry point for the three hosts. Explorer renders the Dock,
 // ShellHost renders Quick Settings, and StartMenuExperienceHost only handles

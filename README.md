@@ -5,7 +5,7 @@
 Prism Dock is a single [Windhawk](https://windhawk.net/) mod that brings prism-style glass to the Windows 11 taskbar, Start menu, and Quick Settings. Each surface can be toggled independently, and Windows keeps its native buttons, menus, and click targets. Right-click the empty taskbar space on either side of the centered glass to open the native menu with Task Manager and Taskbar settings.
 
 > [!IMPORTANT]
-> **Compatibility:** Prism Dock 0.6.4 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
+> **Compatibility:** Prism Dock 0.6.5 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
 
 [Full source](native/prism-dock.wh.cpp) · [Download current single-file source](https://raw.githubusercontent.com/Hw54188/PrismDock/main/native/prism-dock.wh.cpp) · [Report an issue](https://github.com/Hw54188/PrismDock/issues)
 
@@ -70,7 +70,7 @@ The Windhawk entry points and per-process update logic live in [mod.inc](native/
 
 ## License and credits
 
-Prism Dock is released under the [GNU GPL v3.0](LICENSE), identified as `GPL-3.0-only`. Prism Dock 0.6.4 (2026-12-21) modifies the original window integration, XAML styling, and brush logic, and adds Dock layout, hover animation, glass refraction, Quick Settings positioning, unified settings, and English and Simplified Chinese localization.
+Prism Dock is released under the [GNU GPL v3.0](LICENSE), identified as `GPL-3.0-only`. Prism Dock 0.6.5 (2026-12-21) modifies the original window integration, XAML styling, and brush logic, and adds Dock layout, hover animation, glass refraction, Quick Settings positioning, unified settings, and English and Simplified Chinese localization.
 
 - m417z's [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) and [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler) provide the upstream foundation. This repository retains pinned copies of both versions and their original attribution.
 - XAML observation and brush implementation are derived from [TranslucentTB ExplorerTAP](https://github.com/TranslucentTB/TranslucentTB/tree/release/ExplorerTAP).

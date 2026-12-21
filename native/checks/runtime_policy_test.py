@@ -19,6 +19,8 @@ code = r"""
 #include <cmath>
 #include <cstdio>
 #include <list>
+#include <map>
+#include <vector>
 #include <string>
 #include <unordered_map>
 #include <atomic>
@@ -82,7 +84,104 @@ BOOL setWindowPosOriginal(HWND,HWND,int x,int y,int,int,UINT flags){
 """
 code += section("quick-settings.inc", "bool FinishPosition(", "bool RestoreNativePosition(")
 code += r"""
+namespace quickSettings { bool shellHost = false; }
+namespace winrt { HRESULT to_hresult(){return E_FAIL;} }
+namespace wux {
+struct FrameworkElement {
+    int root;
+    int XamlRoot() const {return root;}
+    explicit operator bool() const {return root!=0;}
+    FrameworkElement get() const {return *this;}
+};
+}
+namespace prism {
+struct Node {std::wstring kind; wux::FrameworkElement weak;};
+std::map<int,Node*> nodes;
+}
+std::map<std::wstring,HRESULT> report;
+void Wh_SetIntValue(PCWSTR key,HRESULT hr){report[key]=hr;}
+void Wh_Log(PCWSTR,...){}
+bool g_reportCompositionDiagAsDisabled=false;
+SRWLOCK g_visualTreeWatcherLock=SRWLOCK_INIT;
+struct VisualTreeWatcher;
+struct { VisualTreeWatcher* current; auto get(){return current;} } g_visualTreeWatcher;
+struct IVisualTreeService3 {
+    int calls=0, removed=0;
+    HRESULT first=E_UNEXPECTED, second=S_OK, detach=S_OK;
+    bool replace=false;
+    template<typename T> auto as(){return this;}
+    HRESULT AdviseVisualTreeChange(VisualTreeWatcher*){
+        assert(g_reportCompositionDiagAsDisabled);
+        if(replace) g_visualTreeWatcher.current=nullptr;
+        return ++calls==1?first:second;
+    }
+    HRESULT UnadviseVisualTreeChange(VisualTreeWatcher*){++removed;return detach;}
+};
+struct VisualTreeWatcher {
+    IVisualTreeService3 m_XamlDiagnostics;
+    std::atomic<bool> m_checkTaskbar{false}, m_needsUnadvise{false}, m_retired{false};
+    std::vector<DWORD> threads;
+    auto GetCallbackThreadIds(){return threads;}
+    void Advise() noexcept;
+    void ConfirmTaskbar(wux::FrameworkElement const& element) noexcept;
+    void UnadviseVisualTreeChange(){if(m_needsUnadvise.exchange(false))m_XamlDiagnostics.UnadviseVisualTreeChange(this);}
+    VisualTreeWatcher(){g_visualTreeWatcher.current=this;}
+};
+"""
+watcher = (native / "watcher.inc").read_text("utf8")
+code += watcher[watcher.index("void VisualTreeWatcher::Advise()"):]
+code += r"""
+void checkWatcher(){
+    auto& error=report[L"ActivationError"];
+    VisualTreeWatcher dock;
+    dock.threads={1};
+    dock.Advise();
+    assert(dock.m_XamlDiagnostics.calls==1 && error==E_UNEXPECTED);
+    prism::Node glass{L"surface",{1}},tray{L"tray",{2}};
+    prism::nodes={{1,&glass},{2,&tray}};
+    dock.ConfirmTaskbar({1});
+    assert(error==E_UNEXPECTED);
+    tray.weak.root=1;
+    dock.ConfirmTaskbar({2});
+    assert(error==E_UNEXPECTED);
+    dock.ConfirmTaskbar({1});
+    assert(error==S_OK && report[L"DockAdviseResult"]==E_UNEXPECTED && report[L"DockLiveAfterAdvise"]==1);
+    assert(!dock.m_checkTaskbar);
+    prism::nodes.clear();
+
+    VisualTreeWatcher retry;
+    retry.Advise();
+    assert(error==S_OK && retry.m_XamlDiagnostics.calls==2 && retry.m_XamlDiagnostics.removed==1);
+    VisualTreeWatcher persistent;
+    persistent.m_XamlDiagnostics.second=E_UNEXPECTED;
+    persistent.Advise();
+    assert(error==E_UNEXPECTED && persistent.m_XamlDiagnostics.calls==2);
+    VisualTreeWatcher stuck;
+    stuck.m_XamlDiagnostics.detach=E_FAIL;
+    stuck.Advise();
+    assert(error==E_UNEXPECTED && stuck.m_XamlDiagnostics.calls==1);
+    VisualTreeWatcher retired;
+    retired.m_retired=true;
+    retired.Advise();
+    assert(!retired.m_XamlDiagnostics.calls && error==E_UNEXPECTED);
+    VisualTreeWatcher stale;
+    stale.m_XamlDiagnostics.first=S_OK;
+    stale.m_XamlDiagnostics.replace=true;
+    stale.Advise();
+    assert(stale.m_XamlDiagnostics.removed==1 && error==E_UNEXPECTED);
+    quickSettings::shellHost=true;
+    VisualTreeWatcher shell;
+    shell.m_XamlDiagnostics.first=E_FAIL;
+    shell.Advise();
+    assert(report[L"QuickSettingsActivationError"]==E_FAIL && error==E_UNEXPECTED);
+    assert(!shell.m_checkTaskbar && shell.m_XamlDiagnostics.calls==1 && !g_reportCompositionDiagAsDisabled);
+    quickSettings::shellHost=false;
+    puts("Watcher evidence, bounded retry, replacement and host isolation OK");
+}
+"""
+code += r"""
 int main(){
+    checkWatcher();
     g_taskbarSurfaceSubclassedWindows.insert(bar);
     for(now=0;now<100;++now)mouseWakeProc(0,WM_MOUSEMOVE,0);
     assert(calls==1 && due==USER_TIMER_MINIMUM);
