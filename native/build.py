@@ -62,7 +62,7 @@ def replace(find, sub):
 start = engine.index('\n\n    // winrt::check_hresult(m_XamlDiagnostics.as<IVisualTreeService3>()')
 end = engine.index('\n}\n\nVisualTreeWatcher::~', start)
 replace(engine[start:end], '')
-replace('    void UnadviseVisualTreeChange();', '''    void Start();
+replace('    void UnadviseVisualTreeChange();', '''    HRESULT Start();
     void WaitForActivation();
     void Retire() { m_retired = true; }
     void UnadviseVisualTreeChange();''')
@@ -79,7 +79,7 @@ replace('    Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");',
 replace('        ExchangeVisualTreeWatcher(winrt::make_self<VisualTreeWatcher>(site));',
         '''        auto watcher = winrt::make_self<VisualTreeWatcher>(site);
         ExchangeVisualTreeWatcher(watcher);
-        watcher->Start();''')
+        return watcher->Start();''')
 replace('    std::swap(g_visualTreeWatcher, watcher);',
         '''    if (g_visualTreeWatcher) g_visualTreeWatcher->Retire();
     std::swap(g_visualTreeWatcher, watcher);''')
@@ -92,13 +92,13 @@ replace('                    ApplyCustomizations(elementId, frameworkElement, el
 replace('        watcher->UnadviseVisualTreeChange();',
         '''        watcher->WaitForActivation();
         watcher->UnadviseVisualTreeChange();''')
+replace('void InitializeSettingsAndTap() {', part('watcher.inc') + '\nvoid InitializeSettingsAndTap() {')
 replace('    HRESULT hr = InjectWindhawkTAP();\n    if (FAILED(hr)) {',
-        '''    const auto errorKey = quickSettings::shellHost ? L"QuickSettingsActivationError" : L"ActivationError";
-    Wh_SetIntValue(errorKey, E_PENDING);
+        '''    Wh_SetIntValue(ActivationErrorKey(), E_PENDING);
     if (!quickSettings::shellHost) Wh_SetIntValue(L"DockLiveAfterAdvise", 0);
     HRESULT hr = InjectWindhawkTAP();
     if (FAILED(hr)) {
-        Wh_SetIntValue(errorKey, hr);
+        Wh_SetIntValue(ActivationErrorKey(), hr);
         g_initialized = false;''')
 replace('struct ThemeTargetStyles {',
         'namespace prismMaterial {\n' + material_policy.runtime_tables() +
@@ -249,7 +249,7 @@ if capture:
 engine += lines8(21771, 21803) + "\n"
 if test:
     engine += part("start/probe.inc")
-engine += part("start/start.inc") + part("watcher.inc") + part("mod.inc")
+engine += part("start/start.inc") + part("mod.inc")
 
 code = (metadata + unified_settings.metadata() +
         ("#define PRISM_PROBE\n" if test else "") +

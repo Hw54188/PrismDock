@@ -85,6 +85,19 @@ struct Node {
     }
 };
 thread_local std::unordered_map<ElementId,std::shared_ptr<Node>> nodes;
+bool isDockRoot(XamlRoot const& root) {
+    if (!root) return false;
+    bool surface = false, tray = false;
+    for (const auto& [id, node] : nodes) {
+        if (node->kind != L"surface" && node->kind != L"tray") continue;
+        auto e = node->weak.get();
+        if (!e || e.XamlRoot() != root) continue;
+        surface |= node->kind == L"surface";
+        tray |= node->kind == L"tray";
+        if (surface && tray) return true;
+    }
+    return false;
+}
 bool belongsToHost(Node& n,XamlRoot const& root,HWND h){
     if(!n.cachedIsland || !IsWindow(n.cachedIsland) || n.cachedRoot.get()!=root){
         n.cachedIsland=ResolveClickThroughIslandHwnd(root);

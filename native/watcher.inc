@@ -1,6 +1,11 @@
 // XAML may install the callback and then fail while enumerating other roots.
 // Keep that HRESULT separate from the health of the live taskbar subscription.
-void VisualTreeWatcher::Start() {
+PCWSTR ActivationErrorKey() {
+    return quickSettings::shellHost ? L"QuickSettingsActivationError" : L"ActivationError";
+}
+
+HRESULT VisualTreeWatcher::Start() {
+    HRESULT hr = E_ABORT;
     AcquireSRWLockShared(&g_visualTreeWatcherLock);
     if (g_visualTreeWatcher.get() == this) {
         // Advise dispatches synchronously to the UI threads, including SetSite's.
@@ -15,9 +20,13 @@ void VisualTreeWatcher::Start() {
                 FreeLibraryAndExitThread(GetCurrentModuleHandle(), 0);
             }, this, 0, nullptr));
         }
-        if (!m_worker) {
-            HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
-            Wh_SetIntValue(quickSettings::shellHost ? L"QuickSettingsActivationError" : L"ActivationError", hr);
+        if (m_worker) {
+            hr = S_OK;
+        } else {
+            hr = HRESULT_FROM_WIN32(GetLastError());
+            if (SUCCEEDED(hr)) hr = E_FAIL;
+            Wh_SetIntValue(ActivationErrorKey(), hr);
+            g_initialized = false;
             if (module) {
                 Release();
                 FreeLibrary(module);
@@ -25,6 +34,7 @@ void VisualTreeWatcher::Start() {
         }
     }
     ReleaseSRWLockShared(&g_visualTreeWatcherLock);
+    return hr;
 }
 
 void VisualTreeWatcher::WaitForActivation() {
@@ -57,32 +67,23 @@ void VisualTreeWatcher::Advise() noexcept {
     }
     g_reportCompositionDiagAsDisabled = false;
 
-    AcquireSRWLockShared(&g_visualTreeWatcherLock);
+    // Arm before writing diagnostics. A concurrent Add publishes its proof last.
+    AcquireSRWLockExclusive(&g_visualTreeWatcherLock);
     const bool current = g_visualTreeWatcher.get() == this;
     if (current) {
         const bool shell = quickSettings::shellHost;
-        Wh_SetIntValue(shell ? L"QuickSettingsAdviseResult" : L"DockAdviseResult", hr);
-        Wh_SetIntValue(shell ? L"QuickSettingsActivationError" : L"ActivationError", FAILED(hr) ? hr : S_OK);
-        if (FAILED(hr)) Wh_Log(L"AdviseVisualTreeChange returned %08X", hr);
         m_checkTaskbar = !shell && hr == E_UNEXPECTED;
+        Wh_SetIntValue(shell ? L"QuickSettingsAdviseResult" : L"DockAdviseResult", hr);
+        Wh_SetIntValue(ActivationErrorKey(), FAILED(hr) ? hr : S_OK);
+        if (FAILED(hr)) Wh_Log(L"AdviseVisualTreeChange returned %08X", hr);
     }
-    ReleaseSRWLockShared(&g_visualTreeWatcherLock);
+    ReleaseSRWLockExclusive(&g_visualTreeWatcherLock);
     if (!current) UnadviseVisualTreeChange();
 }
 
 void VisualTreeWatcher::ConfirmTaskbar(wux::FrameworkElement const& element) noexcept try {
     // Only a new, successfully processed Add on the actual Dock root counts.
-    auto root = element.XamlRoot();
-    if (!root || prism::nodes.empty()) return;
-    bool surface = false, tray = false;
-    for (const auto& [id, node] : prism::nodes) {
-        if (node->kind != L"surface" && node->kind != L"tray") continue;
-        auto e = node->weak.get();
-        if (!e || e.XamlRoot() != root) continue;
-        surface |= node->kind == L"surface";
-        tray |= node->kind == L"tray";
-    }
-    if (!surface || !tray || !m_checkTaskbar.exchange(false)) return;
+    if (!prism::isDockRoot(element.XamlRoot()) || !m_checkTaskbar.exchange(false)) return;
     AcquireSRWLockShared(&g_visualTreeWatcherLock);
     if (g_visualTreeWatcher.get() == this) {
         Wh_Log(L"Live Dock XAML updates confirmed after incomplete enumeration");

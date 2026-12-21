@@ -97,11 +97,19 @@ struct FrameworkElement {
 namespace prism {
 struct Node {std::wstring kind; wux::FrameworkElement weak;};
 std::map<int,Node*> nodes;
+using XamlRoot=int;
+"""
+code += section("motion.inc", "bool isDockRoot(", "bool belongsToHost(")
+code += r"""
 }
 std::map<std::wstring,HRESULT> report;
-void Wh_SetIntValue(PCWSTR key,HRESULT hr){report[key]=hr;}
+std::atomic<bool>* armed=nullptr;
+void Wh_SetIntValue(PCWSTR key,HRESULT hr){
+    if(armed && std::wstring(key)==L"DockAdviseResult") assert(armed->load());
+    report[key]=hr;
+}
 void Wh_Log(PCWSTR,...){}
-bool g_reportCompositionDiagAsDisabled=false;
+bool g_reportCompositionDiagAsDisabled=false, g_initialized=true;
 SRWLOCK g_visualTreeWatcherLock=SRWLOCK_INIT;
 struct VisualTreeWatcher;
 struct { VisualTreeWatcher* current; auto get(){return current;} } g_visualTreeWatcher;
@@ -118,6 +126,11 @@ struct IVisualTreeService3 {
     HRESULT UnadviseVisualTreeChange(VisualTreeWatcher*){++removed;return detach;}
 };
 struct VisualTreeWatcher {
+    int refs=1;
+    void AddRef(){++refs;}
+    void Release(){--refs;}
+    struct {void attach(HANDLE h){assert(!h);} explicit operator bool(){return false;}} m_worker;
+    HRESULT Start();
     IVisualTreeService3 m_XamlDiagnostics;
     std::atomic<bool> m_checkTaskbar{false}, m_needsUnadvise{false}, m_retired{false};
     std::vector<DWORD> threads;
@@ -127,15 +140,24 @@ struct VisualTreeWatcher {
     void UnadviseVisualTreeChange(){if(m_needsUnadvise.exchange(false))m_XamlDiagnostics.UnadviseVisualTreeChange(this);}
     VisualTreeWatcher(){g_visualTreeWatcher.current=this;}
 };
+#define CreateThread(...) (SetLastError(ERROR_NOT_ENOUGH_MEMORY),nullptr)
 """
 watcher = (native / "watcher.inc").read_text("utf8")
+code += watcher[:watcher.index("void VisualTreeWatcher::WaitForActivation()")]
+code += "#undef CreateThread\n"
 code += watcher[watcher.index("void VisualTreeWatcher::Advise()"):]
 code += r"""
 void checkWatcher(){
     auto& error=report[L"ActivationError"];
+    VisualTreeWatcher failed;
+    assert(failed.Start()==HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));
+    assert(!g_initialized && FAILED(error) && failed.refs==1);
+    g_initialized=true;
     VisualTreeWatcher dock;
     dock.threads={1};
+    armed=&dock.m_checkTaskbar;
     dock.Advise();
+    armed=nullptr;
     assert(dock.m_XamlDiagnostics.calls==1 && error==E_UNEXPECTED);
     prism::Node glass{L"surface",{1}},tray{L"tray",{2}};
     prism::nodes={{1,&glass},{2,&tray}};
