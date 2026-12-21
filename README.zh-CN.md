@@ -5,7 +5,7 @@
 Prism Dock 是一个 [Windhawk](https://windhawk.net/) Mod，为 Windows 11 的任务栏、开始菜单和快速设置加上棱镜式玻璃效果。三个区域可以单独开关，并保留系统原生按钮、菜单和点击区域。在居中任务栏的玻璃两侧右键单击空白处，都能打开 Windows 的「任务管理器」和「任务栏设置」菜单。
 
 > [!IMPORTANT]
-> **兼容性：** Prism Dock 0.6.5 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。
+> **兼容性：** Prism Dock 0.6.6 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。
 
 [查看完整源码](native/prism-dock.wh.cpp) · [下载当前单文件源码](https://raw.githubusercontent.com/Hw54188/PrismDock/main/native/prism-dock.wh.cpp) · [反馈问题](https://github.com/Hw54188/PrismDock/issues)
 
@@ -66,13 +66,13 @@ python native/checks/timer_benchmark.py
 
 `timer_benchmark.py` 在独立消息窗口中模拟 250 Hz 鼠标移动，最长持续 120 ms，测量首次收到 `WM_TIMER` 的时间。可传入本机可信的旧版 `motion.inc` 路径做对照。每版运行 51 次，不移动桌面光标。结果受系统调度影响，无法据此判断实际帧率或屏幕显示延迟。
 
-调整动画开关、图标放大比例或影响半径时，现有任务栏直接应用新设置。点击后，Dock 会追踪原生按钮和托盘的位置直到连续几帧稳定，最多追踪一秒。移出鼠标时，图标在回弹期间仍会避让托盘。应用和托盘内容变化时，Windows 仍可调整整栏宽度。
+调整动画开关、图标放大比例或影响半径时，现有任务栏直接应用新设置。点击后，Dock 会追踪原生按钮和托盘的位置直到连续几帧稳定，最多追踪一秒。鼠标移向系统托盘时，应用图标的放大效果会逐渐减弱。任务栏伸缩时，图标只在空间不足时避让托盘，回弹期间也会保持间距。应用和托盘内容变化时，Windows 仍可调整整栏宽度。
 
 Windhawk 入口和按进程更新逻辑位于 [mod.inc](native/mod.inc)，[config.inc](native/config.inc) 定义各宿主读取哪些设置。任务栏由[布局](native/style.inc)、[动画](native/motion.inc) 和[折射](native/lens.inc) 组成。[快速设置](native/quick-settings.inc) 负责面板定位，[开始菜单](native/start/start.inc) 使用[独立折射算法](native/start/lens.inc)。
 
 ## 许可与来源
 
-按 [GNU GPL v3.0](LICENSE) 发布，标识为 `GPL-3.0-only`。Prism Dock 0.6.5（2026-12-21）修改了原有的窗口接入、XAML 样式和画刷逻辑，加入 Dock 布局、悬停动画、玻璃折射、快速设置定位、统一设置，以及英文与简体中文本地化。
+按 [GNU GPL v3.0](LICENSE) 发布，标识为 `GPL-3.0-only`。Prism Dock 0.6.6（2026-12-21）修改了原有的窗口接入、XAML 样式和画刷逻辑，加入 Dock 布局、悬停动画、玻璃折射、快速设置定位、统一设置，以及英文与简体中文本地化。
 
 - m417z 的 [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) 和 [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler) 提供上游基础，仓库保留两份固定版本的源码与原始署名。
 - XAML 观察与画刷实现源自 [TranslucentTB ExplorerTAP](https://github.com/TranslucentTB/TranslucentTB/tree/release/ExplorerTAP)。

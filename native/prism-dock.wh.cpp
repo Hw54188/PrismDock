@@ -4,7 +4,7 @@
 // @name:zh-CN      棱镜 Dock
 // @description     Prism glass for the Windows 11 taskbar, Start menu and Quick Settings in one Windhawk mod
 // @description:zh-CN 一体式棱镜玻璃：任务栏 Dock、开始菜单与快速设置统一由一个 Windhawk 模块控制
-// @version         0.6.5
+// @version         0.6.6
 // @author          Prism Dock local project
 // @include         explorer.exe
 // @include         ShellHost.exe
@@ -9791,22 +9791,35 @@ inline void smoothMotion(double& x,double& v,double goal,double dt,double omega,
     if(std::abs(x-goal)<eps && std::abs(v)<eps*omega){x=goal;v=0;}
 }
 struct IconTarget {
-    double scale=1, shift=0, available=0;
+    double scale=1, shift=0, available=0, slotCenter=0;
+    static double wave(double delta,double radius,double trayDistance,double padding){
+        const double t=std::abs(delta)/radius;
+        if(t>=1 || trayDistance<=0)return 0;
+        const double influence=(1-t)*(1-t)*(1+2*t);
+        // Fade the entire wave across the button's outer padding.
+        if(trayDistance>=padding)return influence;
+        const double u=trayDistance/padding;
+        return influence*u*u*(3-2*u);
+    }
+    double safeShift(double width,double zoom,double dx) const {
+        const double slack=(available-zoom)*width*.5;
+        return std::clamp(dx,slotCenter-slack,slotCenter+slack);
+    }
     void avoidTray(double right,double trayLeft,double boxWidth,double iconWidth){
-        if(right<=trayLeft)return;
+        if(right+4<=trayLeft)return;
         const double overlap=right-trayLeft;
         const double room=boxWidth-overlap-4.; // 2 DIP on either side.
         // Slide the last sliver left instead of snapping back to full size.
         const double visible=std::max(room,4.);
         available=visible/iconWidth;
         scale=std::min(scale,available);
-        shift=(room-visible-overlap)*.5;
+        slotCenter=(room-visible-overlap)*.5;
+        shift=safeShift(iconWidth,scale,shift);
     }
     void constrain(double width,double& zoom,double& dx,double& zoomSpeed,double& speed) const {
         if(!available)return;
         if(zoom>available){zoom=available;zoomSpeed=0;}
-        const double slack=(available-zoom)*width*.5;
-        const double safe=std::clamp(dx,shift-slack,shift+slack);
+        const double safe=safeShift(width,zoom,dx);
         if(dx!=safe){dx=safe;speed=0;}
     }
 };
@@ -10340,10 +10353,11 @@ void updateQuickSettingsAnchor(HWND taskbar) {
     else quickSettings::ClearAnchor(taskbar);
 }
 using FrameTime=std::chrono::steady_clock::time_point;
-bool animate(Node& n,F const& e,IconTarget goal,FrameTime now) {
+bool animate(Node& n,F const& e,const IconTarget& goal,FrameTime now,double width,double height) {
     const double target=goal.scale,shift=goal.shift;
     if(!n.transform){
-        if(target<=1.001 && std::abs(shift)<.05) return false;
+        if(target>=1 && target<=1.001 && std::abs(shift)<.05 &&
+           (!goal.available || goal.safeShift(width,1,0)==0))return false;
         // Only take over a default or identity matrix. Do not touch a binding
         // or a transform authored by the shell or another mod.
         auto prop=UIElement::RenderTransformProperty();
@@ -10358,7 +10372,7 @@ bool animate(Node& n,F const& e,IconTarget goal,FrameTime now) {
             if(m.M11!=1||m.M22!=1||m.M12||m.M21||m.OffsetX||m.OffsetY)return false;
         }
         Media::CompositeTransform t;
-        t.CenterX(e.ActualWidth()/2);t.CenterY(e.ActualHeight()*(plates?.5:.64));
+        t.CenterX(width/2);t.CenterY(height*(plates?.5:.64));
         n.previous=prev;e.RenderTransform(t);n.transform=t;
     }
     if(e.RenderTransform()!=n.transform){n.release();return false;}
@@ -10368,7 +10382,7 @@ bool animate(Node& n,F const& e,IconTarget goal,FrameTime now) {
     double omega=target>n.scale?34.:29.;
     smoothMotion(n.scale,n.zoomSpeed,target,dt,omega,.0008);
     smoothMotion(n.offset,n.offsetSpeed,shift,dt,omega,.015);
-    if(goal.available)goal.constrain(e.ActualWidth(),n.scale,n.offset,n.zoomSpeed,n.offsetSpeed);
+    if(goal.available)goal.constrain(width,n.scale,n.offset,n.zoomSpeed,n.offsetSpeed);
     if(n.scale==1 && n.offset==0 && target==1 && shift==0){n.release();return false;}
     if(n.scale!=n.writtenScale){
         n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
@@ -10554,6 +10568,7 @@ void tick(HWND h) noexcept {
         bool iconPending=false;
         Probe probe;
         const double dpi=(double)GetDpiForWindow(h)/96.0;
+        const double pointerX=(pt.x-screen.left)/dpi;
         double trayLeft=0;bool trayKnown=false;
         for(auto const& item:copy)if(item->kind==L"tray")try{
             auto e=item->weak.get();if(!e)continue;
@@ -10569,9 +10584,24 @@ void tick(HWND h) noexcept {
             tracking=true;
         }
         motion.trayLeft=trayKnown?trayLeft:0.;
+        const double trayDistance=trayKnown?trayLeft-pointerX:std::numeric_limits<double>::infinity();
+        const bool magnify=inside && peak>100 && trayDistance>0;
         for(auto const& item:copy)try{
             auto& n=*item;
-            if(!report && n.kind!=L"image" && n.kind!=L"glare" && !(debug && n.kind==L"preview"))continue;
+            const bool image=n.kind==L"image";
+            if(!report && !image && n.kind!=L"glare" && !(debug && n.kind==L"preview"))continue;
+            // Do the cheap distance checks before resolving the XAML element.
+            bool reuseBox=false;
+            const bool idleImage=image && !n.transform && !magnify && !tracking;
+            if(idleImage && !report)continue;
+            if(image && n.boxValid && n.boxRevision==geometryRevision){
+                const auto& box=n.cachedBox;
+                const double center=box.X+box.Width*.5;
+                const bool nearPointer=magnify && std::abs(pointerX-center)<radius+box.Width;
+                const bool nearTray=trayKnown && box.X+box.Width>=trayLeft-(tracking?box.Width:4.);
+                if(!report && !n.transform && !nearPointer && !nearTray)continue;
+                reuseBox=!nearTray && !(tracking && (nearPointer || n.transform));
+            }
             auto e=n.weak.get();
             if(!e){n.release();continue;}
             auto xr=e.XamlRoot();if(!xr){n.release();continue;}
@@ -10603,7 +10633,7 @@ void tick(HWND h) noexcept {
                 }
                 if(r.Width<10)continue;
                 probe.light=1;
-                const float u=float(((pt.x-screen.left)/dpi-r.X)/r.Width);
+                const float u=float((pointerX-r.X)/r.Width);
                 const float spread=std::min(owner->finish.pointerSpread,
                                             owner->finish.pointerBase/r.Width);
                 if(inside && u>=0 && u<=1){
@@ -10629,14 +10659,14 @@ void tick(HWND h) noexcept {
                 swprintf_s(line,L"%s(%.0f,%.0f,%.0f,%.0f) ",n.kind.c_str(),r.X,r.Y,r.Width,r.Height);
                 layout+=line;
             }
-            if(n.kind!=L"image")continue;
+            if(!image)continue;
             if(report && e.ActualWidth()>8){
                 probe.images++;
                 if(auto b=buttonFor(e);b && bounds(b,content).X>=0){
                     probe.eligible++;
                     if(enabled && !sample.phase && !n.transform && peak>100 && !inside){
                         auto before=bounds(e,content);
-                        if(animate(n,e,{1.25,.5},frameTime) && n.transform && n.transform.ScaleX()>1.01){
+                        if(animate(n,e,{1.25,.5},frameTime,e.ActualWidth(),e.ActualHeight()) && n.transform && n.transform.ScaleX()>1.01){
                             sample.tested=item;
                             sample.phase=1;sample.original=before.Width;
                             probe.transform=1;
@@ -10646,21 +10676,13 @@ void tick(HWND h) noexcept {
                     }
                 }
             }
+            if(idleImage)continue;
             IconTarget goal;
-            const bool magnify=inside && peak>100;
-            // Leaving the Dock ends hover, not native reflow or the return spring.
-            if(!magnify && !tracking && !n.transform)continue;
             const double width=e.ActualWidth(),height=e.ActualHeight();
             if(enabled && height>8 && width>8 && e.Visibility()==Visibility::Visible){
                 Rect box{};
                 bool haveBox=false;
-                // Only the edge and the buttons near the pointer need live
-                // transforms during native reflow. Reuse distant layout boxes.
-                const bool cached=n.boxValid && n.boxRevision==geometryRevision;
-                const double center=n.cachedBox.X+n.cachedBox.Width*.5;
-                const bool nearPointer=std::abs((pt.x-screen.left)/dpi-center)<radius+n.cachedBox.Width;
-                const bool nearTray=trayKnown && n.cachedBox.X+n.cachedBox.Width>=trayLeft-(tracking?n.cachedBox.Width:1.);
-                if(cached && !nearTray && !(tracking && (nearPointer || n.transform))){
+                if(reuseBox){
                     box=n.cachedBox;haveBox=true;++geoHits;
                 }
                 else if(auto b=buttonFor(e)){
@@ -10671,9 +10693,8 @@ void tick(HWND h) noexcept {
                 }
                 if(haveBox && box.Width>16 && box.Width<86 && box.Height>12){
                     if(magnify){
-                        double delta=(pt.x-screen.left)/dpi-(box.X+box.Width/2);
-                        double t=std::clamp(std::abs(delta)/radius,0.,1.);
-                        double wave=(1-t)*(1-t)*(1+2*t);
+                        double delta=pointerX-(box.X+box.Width/2);
+                        double wave=IconTarget::wave(delta,radius,trayDistance,(box.Width-width)*.5);
                         double cap=std::min({peak*.01,(box.Height-12.)/height,(box.Width-2.)/width});
                         if(plates)cap=std::min(cap,30./std::max(width,height));
                         goal.scale+=std::max(0.,cap-1)*wave;
@@ -10682,7 +10703,7 @@ void tick(HWND h) noexcept {
                     if(trayKnown)goal.avoidTray(box.X+box.Width,trayLeft,box.Width,width);
                 }
             }
-            if(animate(n,e,goal,frameTime))count++;
+            if(animate(n,e,goal,frameTime,width,height))count++;
             if(n.transform && (n.scale!=goal.scale || n.offset!=goal.shift)){
                 iconPending=true;
             }

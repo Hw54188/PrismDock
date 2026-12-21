@@ -8,6 +8,55 @@ with tempfile.TemporaryDirectory() as tmp:
     out=file.with_suffix('.exe')
     file.write_text('#include <algorithm>\n#include <cmath>\n#include <cassert>\n#include <cstdio>\n'+func+r"""
 int main(){
+    // Hover fades across the last button's padding. A pointer over the
+    // chevron must not drive the last app even at the largest radius.
+    for(double radius:{40.,80.,220.}){
+        double previous=1.;
+        assert(IconTarget::wave(0,radius,22,10)==1.);
+        for(int i=0;i<=44;++i){
+            const double strength=IconTarget::wave(i,radius,22-i,10);
+            assert(strength>=0 && strength<=previous);
+            if(i>=22)assert(strength==0);
+            previous=strength;
+        }
+        assert(IconTarget::wave(0,radius,5,10)==.5);
+        assert(IconTarget::wave(0,radius,1,0)==1);
+    }
+
+    // Keep the desired position when it fits, even while the native
+    // button itself crosses the tray. Avoid only the excess otherwise.
+    for(double overlap:{.01,.68,1.79,4.49,8.,10.,14.}){
+        IconTarget goal;
+        goal.avoidTray(44,44-overlap,44,24);
+        assert(goal.scale==1 && std::abs(goal.shift-std::min(0.,8.-overlap))<1e-8);
+        double s=1.5,dx=2,v=1,vx=1;
+        goal.constrain(24,s,dx,v,vx);
+        assert(22+12*s+dx<=42-overlap+1e-8);
+        assert(22-12*s+dx>=2-1e-8);
+    }
+    IconTarget shifted{1.25,.7};
+    shifted.avoidTray(44,42,44,24);
+    assert(shifted.scale==1.25 && shifted.shift==.7);
+    IconTarget narrow{1.5,1.};
+    narrow.avoidTray(34,34,34,24);
+    assert(narrow.scale==1.25 && narrow.shift==0);
+    // Reflow reverses while the pointer enters the tray and then leaves it.
+    for(double dt:{.008,.016,.032}){
+        double s=1.35,dx=.55,v=0,vx=0;
+        for(int i=0;i<160;++i){
+            double overlap=i<45 ? 14*std::abs(std::sin(i*.21)) : 0;
+            IconTarget goal;
+            if(i<8 || (i>=20 && i<32))goal.scale=1.35;
+            goal.avoidTray(44,44-overlap,44,24);
+            double omega=goal.scale>s?34.:29.;
+            smoothMotion(s,v,goal.scale,dt,omega,.0008);
+            smoothMotion(dx,vx,goal.shift,dt,omega,.015);
+            goal.constrain(24,s,dx,v,vx);
+            assert(22+12*s+dx<=42-overlap+1e-8);
+            assert(22-12*s+dx>=2-1e-8);
+        }
+        assert(s==1 && dx==0 && v==0 && vx==0);
+    }
     for(double x:{1561.97,1539.70}){
         double tray=x>1550?1592:1570;
         double s=1.35, dx=.55, v=0, vx=0;

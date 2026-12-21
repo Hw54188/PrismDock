@@ -19,13 +19,14 @@ def bound(box_x, box_width, goal, shift, tray_left, icon=ICON, clearance=CLEARAN
     """Return (goal, shift, visual_right, bounded) for one app image."""
     center = box_x + box_width * .5
     right = center + icon * goal * .5 + shift
-    if box_x + box_width <= tray_left:
+    if box_x + box_width + 2 * clearance <= tray_left:
         return goal, shift, right, False
     left_edge = box_x + clearance
     right_limit = tray_left - clearance
     left_edge = min(left_edge, right_limit - 4.0)
     goal = min(goal, (right_limit - left_edge) / icon)
-    shift = (left_edge + right_limit) * .5 - center
+    half_width = icon * goal * .5
+    shift = min(max(shift, left_edge + half_width - center), right_limit - half_width - center)
     right = center + icon * goal * .5 + shift
     return goal, shift, right, True
 
@@ -35,7 +36,7 @@ def bound(box_x, box_width, goal, shift, tray_left, icon=ICON, clearance=CLEARAN
 for tray in (1584.0, 1606.0, 1628.0, 1634.0):
     box_x = tray - 44.0
     goal, shift, right, bounded = bound(box_x, 44.0, 1.35, 1.0, tray)
-    assert not bounded and right <= tray - CLEARANCE
+    assert right <= tray - CLEARANCE
     assert abs(goal - 1.35) < 1e-12 and abs(shift - 1.0) < 1e-12
 
 # Measured regression: 16.609 s after sample start, after a real left-up at
@@ -57,10 +58,16 @@ assert old_right - tray > 5.9
 new_goal, new_shift, new_right, bounded = bound(x, 44.0, goal, shift, tray)
 assert bounded and new_right <= tray - CLEARANCE + 1e-9
 
-# Native buttons normally abut the tray with no overlap. An earlier settled
-# button or any non-edge icon is never constrained.
+# An earlier settled button has no tray constraint.
 goal, shift, right, bounded = bound(1518.0, 44.0, 1.35, 1.0, 1606.0)
 assert not bounded and goal == 1.35 and shift == 1.0
+
+# The edge button can overlap the tray while the image still fits.
+for overlap in (.01, .68, 1.79, 4.49, 8.):
+    goal, shift, right, _ = bound(0., 44., 1., 0., 44.-overlap)
+    assert (goal, shift, right) == (1., 0., 34.)
+goal, shift, right, _ = bound(0., 44., 1., 0., 34.)
+assert goal == 1. and shift == -2. and right == 32.
 
 # A severe (short-lived) overlap still fits by shrinking below 1x if needed.
 goal, shift, right, bounded = bound(1580.0, 44.0, 1.35, .8, 1592.0)
