@@ -24,6 +24,7 @@ for path in [*(Path(name) for name in sys.argv[1:]), native / "motion.inc"]:
 #include <cstdio>
 #include <unordered_set>
 #include <unordered_map>
+#include <atomic>
 bool enabled=true;
 std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows,fastTimerHosts;
 UINT_PTR timerId(){return 1;}

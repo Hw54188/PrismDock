@@ -23,8 +23,7 @@ def bound(box_x, box_width, goal, shift, tray_left, icon=ICON, clearance=CLEARAN
         return goal, shift, right, False
     left_edge = box_x + clearance
     right_limit = tray_left - clearance
-    if right_limit - left_edge <= 4.0:
-        return goal, shift, right, False
+    left_edge = min(left_edge, right_limit - 4.0)
     goal = min(goal, (right_limit - left_edge) / icon)
     shift = (left_edge + right_limit) * .5 - center
     right = center + icon * goal * .5 + shift

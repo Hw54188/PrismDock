@@ -9812,10 +9812,11 @@ struct IconTarget {
         if(right<=trayLeft)return;
         const double overlap=right-trayLeft;
         const double room=boxWidth-overlap-4.; // 2 DIP on either side.
-        if(room<=4.)return;
-        available=room/iconWidth;
+        // Slide the last sliver left instead of snapping back to full size.
+        const double visible=std::max(room,4.);
+        available=visible/iconWidth;
         scale=std::min(scale,available);
-        shift=-overlap*.5;
+        shift=(room-visible-overlap)*.5;
     }
     void constrain(double width,double& zoom,double& dx,double& zoomSpeed,double& speed) const {
         if(!available)return;
@@ -9844,6 +9845,7 @@ struct Node {
     Rect cachedBox{};
     bool boxValid=false;
     FrameworkElement::LayoutUpdated_revoker layoutRevoker{};
+    FrameworkElement::SizeChanged_revoker sizeRevoker{};
     std::unique_ptr<prismChevron::Alignment> chevron;
     void release() noexcept {
         if(chevron)try{
@@ -9958,7 +9960,8 @@ struct HostMotion {
     }
 };
 thread_local std::unordered_map<HWND,HostMotion> hostMotion;
-thread_local bool motionSettingsDirty=false;
+std::atomic<unsigned> motionVersion{0};
+thread_local unsigned appliedMotionVersion=0;
 thread_local bool recorded=false;
 thread_local HHOOK mouseWakeHook=nullptr;
 thread_local bool mouseWakeTried=false;
@@ -10105,7 +10108,7 @@ void observe(ElementId id, F const& e) noexcept {
         else if(cls==L"Taskbar.TaskbarBackground"){
             auto name=e.Name();
             if(name==L"HoverFlyoutBackgroundControl")kind=L"preview";
-            else if(debug && name==L"BackgroundControl")kind=L"surface";
+            else if(name==L"BackgroundControl")kind=L"surface";
             else return;
         }
         else if(cls==L"SystemTray.Stack"){
@@ -10152,6 +10155,28 @@ void observe(ElementId id, F const& e) noexcept {
         nodes.emplace(id,n);
         ++geometryRevision;
         if(n->kind==L"quickSettings")++anchorRevision;
+        // Native width changes (including IME and tray updates) can occur at idle.
+        if(n->kind==L"tray" || n->kind==L"surface"){
+            n->sizeRevoker=e.SizeChanged(winrt::auto_revoke,
+                [weak=std::weak_ptr<Node>(n)](auto&&,SizeChangedEventArgs const& args) noexcept {
+                    try{
+                        const auto before=args.PreviousSize().Width,after=args.NewSize().Width;
+                        if(before==after || after<=0)return;
+                        ++geometryRevision;
+                        auto node=weak.lock();
+                        auto element=node?node->weak.get():nullptr;
+                        auto root=element?element.XamlRoot():nullptr;
+                        if(!root)return;
+                        for(auto h:g_taskbarSurfaceSubclassedWindows){
+                            if(!belongsToHost(*node,root,h))continue;
+                            if(enabled && before>0 && !hostMotion[h].trackUntil)
+                                hostMotion[h].beginReflow(GetTickCount64());
+                            requestFrame(h);
+                            break;
+                        }
+                    }catch(...){}
+                });
+        }
         if(n->kind==L"image")try{
             if(auto b=buttonFor(e))n->layoutRevoker=b.LayoutUpdated(winrt::auto_revoke,
                 [](auto&&,auto&&){++geometryRevision;});
@@ -10172,11 +10197,13 @@ bool animationsEnabled(){
     return animations && Wh_GetIntSetting(L"Motion.Animation")!=0;
 }
 void refreshMotion(){
-    motionSettingsDirty=false;
+    appliedMotionVersion=motionVersion.load();
     const bool next=animationsEnabled();
     const int nextPeak=std::clamp(Wh_GetIntSetting(L"Motion.Magnify"),100,150);
     const int nextRadius=std::clamp(Wh_GetIntSetting(L"Motion.Radius"),40,220);
     if(enabled==next && peak==nextPeak && radius==nextRadius)return;
+    // Cancelling reflow also invalidates every intermediate button snapshot.
+    ++geometryRevision;
     enabled=next;
     peak=nextPeak;
     radius=nextRadius;
@@ -10224,7 +10251,7 @@ void stop() noexcept {
     auto old=std::move(nodes);
     for(auto& [id,n]:old)n->release();
     ResetThreadLocal(nodes);sample={};ready=lastReport=0;
-    hostMotion.clear();motionSettingsDirty=false;recorded=false;
+    hostMotion.clear();recorded=false;
     anchorCalls=anchorComputes=anchorHits=0;anchorPerfStart=lastAnchorPerf=0;
 }
 F parent(F const& e){
@@ -10453,7 +10480,7 @@ void tick(HWND h) noexcept {
                 geoReads=geoHits=0;
             }
         }
-        if(motionSettingsDirty)refreshMotion();
+        if(appliedMotionVersion!=motionVersion.load())refreshMotion();
         auto& motion=hostMotion[h];
         if(!ready)ready=now+850;
         RECT screen{};POINT pt{};
@@ -10665,7 +10692,7 @@ void tick(HWND h) noexcept {
         }catch(...){item->release();}
         // [PRISM-TRACE] diagnostic-only geometry timeline for the click
         // stretch/overlap investigation. Never compiled into a release.
-        motion.finishFrame(now,geometryMoving || iconPending);
+        motion.finishFrame(now,geometryMoving);
         // Distant cached buttons may still contain intermediate native positions.
         if(tracking && !motion.trackUntil)++geometryRevision;
         motion.settled=inside && !tracking && !iconPending && !sample.phase;
@@ -10701,7 +10728,7 @@ LRESULT CALLBACK TaskbarSurfaceSubclassProc(HWND hWnd,
         return 0;
     }
     if (uMsg == WM_SETTINGCHANGE) {
-        prism::motionSettingsDirty = true;
+        ++prism::motionVersion;
         prism::requestFrame(hWnd);
     }
     switch (uMsg) {
@@ -12403,11 +12430,12 @@ using namespace prism;
             L"ActualWidth=>pdTray"}},
         {L":root > ScrollViewer > ScrollContentPresenter > Border > Grid",{
             LR"(ColumnDefinitions:={{$Inline?skip():`<ColumnDefinitionCollection><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></ColumnDefinitionCollection>`}})"}},
+        // Keep the native context-menu target across both transparent gutters.
         {L"Taskbar.TaskbarFrame",{
             L"Width={{pdAxis==`vertical`?skip():`Auto`}}",
             L"Grid.Column={{$Inline?skip():1}}",
             L"HorizontalAlignment={{$Inline?`Left`:`Right`}}",
-            L"MinWidth={{$Inline?$Offset+pdItems+7:skip()}}",
+            L"MinWidth={{$Inline?pdWidth:skip()}}",
             L"MaxWidth={{pdWidth>0?pdWidth:skip()}}"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid",{
             L"Padding={{$Inline?0:`9,0,0,0`}}"}},
@@ -12417,7 +12445,7 @@ using namespace prism;
         {L"Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.ExperienceToggleButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskListButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.AugmentedEntryPointButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskbarExtensionElement, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.OverflowToggleButton",{
             L"Margin={{$Inline?$Offset+7:skip()}},0,{{$Inline?-($Offset+7):skip()}},0"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground",{
-            L"Margin={{$Inline?$Offset:-9}},2,0,2"}},
+            L"Margin={{$Inline?$Offset:-9}},2,{{$Inline?$Offset:0}},2"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid",{
             L"Background:=$Glass", L"BorderBrush:=$Edge",
             L"BorderThickness={{$Inline?1:`1,1,0,1`}}",
@@ -13954,9 +13982,10 @@ void Wh_ModSettingsChanged() {
     // Motion settings never require rebuilding glass, anchors or native layouts.
     if (previous.animation != next.animation || previous.magnify != next.magnify ||
         previous.radius != next.radius) {
+        // A missed wake still picks up this version on the next frame.
+        ++prism::motionVersion;
         if (auto taskbar = GetTaskbarUiWnd()) {
             RunFromWindowThread(taskbar, [](PVOID) {
-                prism::motionSettingsDirty = true;
                 for (auto h : g_taskbarSurfaceSubclassedWindows) prism::requestFrame(h);
             }, nullptr);
         }

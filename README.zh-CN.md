@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-Prism Dock 是一个 [Windhawk](https://windhawk.net/) Mod，为 Windows 11 的任务栏、开始菜单和快速设置加上棱镜式玻璃效果。三个区域可以单独开关，并保留系统原生按钮、菜单和点击区域。
+Prism Dock 是一个 [Windhawk](https://windhawk.net/) Mod，为 Windows 11 的任务栏、开始菜单和快速设置加上棱镜式玻璃效果。三个区域可以单独开关，并保留系统原生按钮、菜单和点击区域。在居中任务栏的玻璃两侧右键单击空白处，都能打开 Windows 的「任务管理器」和「任务栏设置」菜单。
 
 > [!IMPORTANT]
 > **兼容性：** Prism Dock 0.6.4 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。

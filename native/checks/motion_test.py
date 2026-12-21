@@ -24,6 +24,14 @@ int main(){
         assert(s==1 && dx==0 && v==0 && vx==0);
     }
 
+    double prior=0;
+    for(double overlap:{35.9,36.,36.1,40.,44.}){
+        IconTarget goal;
+        goal.avoidTray(44,44-overlap,44,24);
+        assert(goal.scale>0 && 22+goal.shift+goal.scale*12<=44-overlap-2+1e-8);
+        if(prior)assert(goal.scale<=prior);
+        prior=goal.scale;
+    }
     for(int steps=4;steps<=16;steps*=2){
         double s=1,v=0;
         for(int i=0;i<steps;i++){

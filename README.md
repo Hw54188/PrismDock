@@ -2,7 +2,7 @@
 
 **English** | [Chinese](README.zh-CN.md)
 
-Prism Dock is a single [Windhawk](https://windhawk.net/) mod that brings prism-style glass to the Windows 11 taskbar, Start menu, and Quick Settings. Each surface can be toggled independently, and Windows keeps its native buttons, menus, and click targets.
+Prism Dock is a single [Windhawk](https://windhawk.net/) mod that brings prism-style glass to the Windows 11 taskbar, Start menu, and Quick Settings. Each surface can be toggled independently, and Windows keeps its native buttons, menus, and click targets. Right-click the empty taskbar space on either side of the centered glass to open the native menu with Task Manager and Taskbar settings.
 
 > [!IMPORTANT]
 > **Compatibility:** Prism Dock 0.6.4 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.

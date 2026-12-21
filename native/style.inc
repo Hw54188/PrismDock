@@ -41,11 +41,12 @@ using namespace prism;
             L"ActualWidth=>pdTray"}},
         {L":root > ScrollViewer > ScrollContentPresenter > Border > Grid",{
             LR"(ColumnDefinitions:={{$Inline?skip():`<ColumnDefinitionCollection><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></ColumnDefinitionCollection>`}})"}},
+        // Keep the native context-menu target across both transparent gutters.
         {L"Taskbar.TaskbarFrame",{
             L"Width={{pdAxis==`vertical`?skip():`Auto`}}",
             L"Grid.Column={{$Inline?skip():1}}",
             L"HorizontalAlignment={{$Inline?`Left`:`Right`}}",
-            L"MinWidth={{$Inline?$Offset+pdItems+7:skip()}}",
+            L"MinWidth={{$Inline?pdWidth:skip()}}",
             L"MaxWidth={{pdWidth>0?pdWidth:skip()}}"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid",{
             L"Padding={{$Inline?0:`9,0,0,0`}}"}},
@@ -55,7 +56,7 @@ using namespace prism;
         {L"Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.ExperienceToggleButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskListButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.AugmentedEntryPointButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskbarExtensionElement, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.OverflowToggleButton",{
             L"Margin={{$Inline?$Offset+7:skip()}},0,{{$Inline?-($Offset+7):skip()}},0"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground",{
-            L"Margin={{$Inline?$Offset:-9}},2,0,2"}},
+            L"Margin={{$Inline?$Offset:-9}},2,{{$Inline?$Offset:0}},2"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid",{
             L"Background:=$Glass", L"BorderBrush:=$Edge",
             L"BorderThickness={{$Inline?1:`1,1,0,1`}}",

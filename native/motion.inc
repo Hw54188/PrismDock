@@ -33,10 +33,11 @@ struct IconTarget {
         if(right<=trayLeft)return;
         const double overlap=right-trayLeft;
         const double room=boxWidth-overlap-4.; // 2 DIP on either side.
-        if(room<=4.)return;
-        available=room/iconWidth;
+        // Slide the last sliver left instead of snapping back to full size.
+        const double visible=std::max(room,4.);
+        available=visible/iconWidth;
         scale=std::min(scale,available);
-        shift=-overlap*.5;
+        shift=(room-visible-overlap)*.5;
     }
     void constrain(double width,double& zoom,double& dx,double& zoomSpeed,double& speed) const {
         if(!available)return;
@@ -65,6 +66,7 @@ struct Node {
     Rect cachedBox{};
     bool boxValid=false;
     FrameworkElement::LayoutUpdated_revoker layoutRevoker{};
+    FrameworkElement::SizeChanged_revoker sizeRevoker{};
     std::unique_ptr<prismChevron::Alignment> chevron;
     void release() noexcept {
         if(chevron)try{
@@ -179,7 +181,8 @@ struct HostMotion {
     }
 };
 thread_local std::unordered_map<HWND,HostMotion> hostMotion;
-thread_local bool motionSettingsDirty=false;
+std::atomic<unsigned> motionVersion{0};
+thread_local unsigned appliedMotionVersion=0;
 thread_local bool recorded=false;
 thread_local HHOOK mouseWakeHook=nullptr;
 thread_local bool mouseWakeTried=false;
@@ -416,7 +419,7 @@ void observe(ElementId id, F const& e) noexcept {
         else if(cls==L"Taskbar.TaskbarBackground"){
             auto name=e.Name();
             if(name==L"HoverFlyoutBackgroundControl")kind=L"preview";
-            else if(debug && name==L"BackgroundControl")kind=L"surface";
+            else if(name==L"BackgroundControl")kind=L"surface";
             else return;
         }
         else if(cls==L"SystemTray.Stack"){
@@ -463,6 +466,28 @@ void observe(ElementId id, F const& e) noexcept {
         nodes.emplace(id,n);
         ++geometryRevision;
         if(n->kind==L"quickSettings")++anchorRevision;
+        // Native width changes (including IME and tray updates) can occur at idle.
+        if(n->kind==L"tray" || n->kind==L"surface"){
+            n->sizeRevoker=e.SizeChanged(winrt::auto_revoke,
+                [weak=std::weak_ptr<Node>(n)](auto&&,SizeChangedEventArgs const& args) noexcept {
+                    try{
+                        const auto before=args.PreviousSize().Width,after=args.NewSize().Width;
+                        if(before==after || after<=0)return;
+                        ++geometryRevision;
+                        auto node=weak.lock();
+                        auto element=node?node->weak.get():nullptr;
+                        auto root=element?element.XamlRoot():nullptr;
+                        if(!root)return;
+                        for(auto h:g_taskbarSurfaceSubclassedWindows){
+                            if(!belongsToHost(*node,root,h))continue;
+                            if(enabled && before>0 && !hostMotion[h].trackUntil)
+                                hostMotion[h].beginReflow(GetTickCount64());
+                            requestFrame(h);
+                            break;
+                        }
+                    }catch(...){}
+                });
+        }
         if(n->kind==L"image")try{
             if(auto b=buttonFor(e))n->layoutRevoker=b.LayoutUpdated(winrt::auto_revoke,
                 [](auto&&,auto&&){++geometryRevision;});
@@ -483,11 +508,13 @@ bool animationsEnabled(){
     return animations && Wh_GetIntSetting(L"Motion.Animation")!=0;
 }
 void refreshMotion(){
-    motionSettingsDirty=false;
+    appliedMotionVersion=motionVersion.load();
     const bool next=animationsEnabled();
     const int nextPeak=std::clamp(Wh_GetIntSetting(L"Motion.Magnify"),100,150);
     const int nextRadius=std::clamp(Wh_GetIntSetting(L"Motion.Radius"),40,220);
     if(enabled==next && peak==nextPeak && radius==nextRadius)return;
+    // Cancelling reflow also invalidates every intermediate button snapshot.
+    ++geometryRevision;
     enabled=next;
     peak=nextPeak;
     radius=nextRadius;
@@ -535,7 +562,7 @@ void stop() noexcept {
     auto old=std::move(nodes);
     for(auto& [id,n]:old)n->release();
     ResetThreadLocal(nodes);sample={};ready=lastReport=0;
-    hostMotion.clear();motionSettingsDirty=false;recorded=false;
+    hostMotion.clear();recorded=false;
 #ifdef PRISM_PROBE
     lastTrayDetail.clear();
 #endif
@@ -770,7 +797,7 @@ void tick(HWND h) noexcept {
                 geoReads=geoHits=0;
             }
         }
-        if(motionSettingsDirty)refreshMotion();
+        if(appliedMotionVersion!=motionVersion.load())refreshMotion();
         auto& motion=hostMotion[h];
         if(!ready)ready=now+850;
         RECT screen{};POINT pt{};
@@ -1070,7 +1097,7 @@ void tick(HWND h) noexcept {
             }
         }
 #endif
-        motion.finishFrame(now,geometryMoving || iconPending);
+        motion.finishFrame(now,geometryMoving);
         // Distant cached buttons may still contain intermediate native positions.
         if(tracking && !motion.trackUntil)++geometryRevision;
         motion.settled=inside && !tracking && !iconPending && !sample.phase;

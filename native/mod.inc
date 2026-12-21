@@ -442,9 +442,10 @@ void Wh_ModSettingsChanged() {
     // Motion settings never require rebuilding glass, anchors or native layouts.
     if (previous.animation != next.animation || previous.magnify != next.magnify ||
         previous.radius != next.radius) {
+        // A missed wake still picks up this version on the next frame.
+        ++prism::motionVersion;
         if (auto taskbar = GetTaskbarUiWnd()) {
             RunFromWindowThread(taskbar, [](PVOID) {
-                prism::motionSettingsDirty = true;
                 for (auto h : g_taskbarSurfaceSubclassedWindows) prism::requestFrame(h);
             }, nullptr);
         }

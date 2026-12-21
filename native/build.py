@@ -76,7 +76,7 @@ replace('    switch (uMsg) {\n        case WM_PAINT:\n            ResetTaskbarWi
         return 0;
     }
     if (uMsg == WM_SETTINGCHANGE) {
-        prism::motionSettingsDirty = true;
+        ++prism::motionVersion;
         prism::requestFrame(hWnd);
     }
     switch (uMsg) {

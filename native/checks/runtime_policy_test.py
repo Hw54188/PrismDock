@@ -21,6 +21,7 @@ code = r"""
 #include <list>
 #include <string>
 #include <unordered_map>
+#include <atomic>
 #include <unordered_set>
 namespace wuc { using CompositionSurfaceBrush = const wchar_t*; }
 namespace quickSettings { bool Enabled(){return false;} }
