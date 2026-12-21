@@ -22,7 +22,9 @@ for inputs, expected in observed.items():
 assert frame_width(16, 237) == 1821 and frame_width(16, 265) == 1835
 
 style = Path(__file__).resolve().parents[1].joinpath("style.inc").read_text("utf8")
-rules = re.findall(r'\{L"([^"]+)",\s*\{(.*?)\}\}(?=[,;)])', style, re.S)
+# A margin can contain "}},0" inside the string. Match the end of a rule
+# only after the final string literal or a c_str() call.
+rules = re.findall(r'\{L"([^"]+)",\s*\{(.*?(?:"|\.c_str\(\)))\}\}(?=[,;)])', style, re.S)
 checked = set()
 for selector, body in rules:
     for target in selector.split(","):
@@ -34,4 +36,21 @@ for selector, body in rules:
         for value in re.findall(r'L"((?:Min|Max)?Width[^"]*)"', body):
             assert value == "Width=Auto", (leaf, value)
 assert "SystemTray.SystemTrayFrame" in checked
+# Explorer positions the tray separately. Moving the whole repeater leaves
+# the tray over Start, even when the combined width is exactly right.
+row = "Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater"
+margin = 'L"Margin={{$Inline?$Offset+7:skip()}},0,{{$Inline?-($Offset+7):skip()}},0"'
+shifted = set()
+for selector, body in rules:
+    for target in selector.split(","):
+        parts = [part.strip() for part in target.split(">")]
+        if parts[-1] == row:
+            assert "$Offset" not in body and "RenderTransform" not in body, body
+        if len(parts) >= 2 and parts[-2] == row and margin in body:
+            shifted.add(parts[-1])
+assert shifted == {
+    "Taskbar.ExperienceToggleButton", "Taskbar.TaskListButton",
+    "Taskbar.AugmentedEntryPointButton", "Taskbar.TaskbarExtensionElement",
+    "Taskbar.OverflowToggleButton",
+}, shifted
 print("Native Dock width OK: measured reflow retained, no fixed tray or notification slots")

@@ -53,13 +53,11 @@ using namespace prism;
             L"MaxWidth={{pdWidth>0?pdWidth:skip()}}"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid",{
             L"Padding={{$Inline?0:`9,0,0,0`}}"}},
-        // Move the row once. Updating Margin on each child independently
-        // triggers the shell's delayed button reposition animation, but the
-        // inline tray moves immediately. The two margins cancel in Measure.
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater",{
             L"HorizontalAlignment={{$Inline?`Left`:skip()}}",
-            L"Margin={{$Inline?$Offset+7:skip()}},0,{{$Inline?-($Offset+7):skip()}},0",
             L"MaxWidth={{$Inline?max(10,pdWidth-7):skip()}}",L"ActualWidth=>pdItems"}},
+        {L"Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.ExperienceToggleButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskListButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.AugmentedEntryPointButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskbarExtensionElement, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.OverflowToggleButton",{
+            L"Margin={{$Inline?$Offset+7:skip()}},0,{{$Inline?-($Offset+7):skip()}},0"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground",{
             L"Margin={{$Inline?$Offset:-9}},2,0,2"}},
         {L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid",{

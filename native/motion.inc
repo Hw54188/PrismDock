@@ -47,15 +47,7 @@ struct Node {
     bool boxValid=false;
     FrameworkElement::LayoutUpdated_revoker layoutRevoker{};
     std::unique_ptr<prismChevron::Alignment> chevron;
-    std::unique_ptr<prismReflow::Row> row;
-    HWND rowHost=nullptr;
-    double rowWidth=0;
     void release() noexcept {
-        if(row){
-            layoutRevoker.revoke();
-            row->finish();
-            row.reset();
-        }
         if(chevron)try{
             layoutRevoker.revoke();
             chevron->restore(weak.get());
@@ -360,54 +352,6 @@ void inspect(F const& e,int depth,Probe& p,bool chevron=false) {
         if(child)inspect(child.try_as<F>(),depth+1,p,chevron);
     }
 }
-// LayoutUpdated sees the final margins, unlike SizeChanged which can run
-// before the width expression has repositioned the dock. The steady path
-// reads just the repeater width once per layout, not once per button.
-void rowLayout(Node& node) noexcept {
-    if(!node.row || !enabled || shuttingDown)return;
-    try {
-        auto row=node.weak.get();
-        if(!row)return;
-        double width=row.ActualWidth();
-        if(width==node.rowWidth)return;
-        auto root=row.XamlRoot();
-        if(!root || width<=0){
-            node.row->finish();node.row->change={};node.rowWidth=0;
-            return;
-        }
-        F surface{nullptr},tray{nullptr};
-        for(auto const& [id,n]:nodes){
-            if(n->kind!=L"surface" && n->kind!=L"tray")continue;
-            auto e=n->weak.get();
-            if(!e || e.XamlRoot()!=root || e.Visibility()!=Visibility::Visible)continue;
-            if(n->kind==L"surface")surface=e;
-            else tray=e;
-        }
-        if(!surface || !tray)return;
-        auto margin=row.Margin();
-        if(margin.Left<=0 || std::abs(margin.Left+margin.Right)>.01 ||
-           std::abs(width+margin.Left-surface.Margin().Left-surface.ActualWidth())>1.5)return;
-        for(auto h:g_taskbarSurfaceSubclassedWindows){
-            if(!belongsToHost(node,root,h))continue;
-            node.rowWidth=width;
-            node.rowHost=h;
-            node.row->resize(row,surface,tray,root.RasterizationScale());
-            ++geometryRevision;
-            if(node.row->active)requestFrame(h);
-            break;
-        }
-    }catch(...){node.row->finish();}
-}
-bool advanceRows(HWND h) noexcept {
-    bool running=false;
-    for(auto const& [id,n]:nodes){
-        if(!n->row || !n->row->active || n->rowHost!=h)continue;
-        running|=n->row->advance();
-        ++geometryRevision;
-        ++anchorRevision;
-    }
-    return running;
-}
 void observe(ElementId id, F const& e) noexcept {
     if(prismConfig::host != prismConfig::Host::Explorer) return;
     try {
@@ -428,7 +372,7 @@ void observe(ElementId id, F const& e) noexcept {
         else if(cls==L"Taskbar.TaskbarBackground"){
             auto name=e.Name();
             if(name==L"HoverFlyoutBackgroundControl")kind=L"preview";
-            else if(name==L"BackgroundControl")kind=L"surface";
+            else if(debug && name==L"BackgroundControl")kind=L"surface";
             else return;
         }
         else if(cls==L"SystemTray.Stack"){
@@ -440,10 +384,7 @@ void observe(ElementId id, F const& e) noexcept {
         else {
             // Names are read once and only for classes which still need them.
             auto name=e.Name();
-            if(name==L"TaskbarFrameRepeater"){
-                if(!debug && (!enabled || Wh_GetIntSetting(L"MeasureOnly")))return;
-                kind=L"repeater";
-            }else if(name==L"InnerTextBlock" && e.try_as<Controls::TextBlock>()){
+            if(name==L"InnerTextBlock" && e.try_as<Controls::TextBlock>()){
                 chevronGrid=prismChevron::containerFor(e);
                 if(!chevronGrid || !Wh_GetIntSetting(L"Layout.GridIcon") ||
                    Wh_GetIntSetting(L"MeasureOnly"))return;
@@ -456,20 +397,14 @@ void observe(ElementId id, F const& e) noexcept {
                 if(!e.try_as<Controls::Image>())return;
                 kind=L"image";
             }else if(debug){
-                if(name==L"SystemTrayFrameGrid")kind=L"traygrid";
+                if(name==L"TaskbarFrameRepeater")kind=L"repeater";
+                else if(name==L"SystemTrayFrameGrid")kind=L"traygrid";
                 else if(name==L"TimeInnerTextBlock")kind=L"time";
                 else if(name==L"DateInnerTextBlock")kind=L"date";
                 else return;
             }else return;
         }
         auto n=std::make_shared<Node>(); n->weak=winrt::make_weak(e); n->kind=std::move(kind);
-        if(n->kind==L"repeater" && enabled && !Wh_GetIntSetting(L"MeasureOnly")){
-            n->row=std::make_unique<prismReflow::Row>();
-            n->layoutRevoker=e.LayoutUpdated(winrt::auto_revoke,
-                [weak=std::weak_ptr<Node>(n)](auto&&,auto&&) noexcept {
-                    if(auto node=weak.lock())rowLayout(*node);
-                });
-        }
         if(chevronGrid){
             n->chevron=std::make_unique<prismChevron::Alignment>(chevronGrid,enabled);
             n->layoutRevoker=e.LayoutUpdated(winrt::auto_revoke,
@@ -766,7 +701,6 @@ void tick(HWND h) noexcept {
         if(!ready)ready=now+850;
         RECT screen{};POINT pt{};
         if(!GetWindowRect(h,&screen))return;
-        bool rowPending=advanceRows(h);
         if (quickSettings::Enabled()) {
             if(!anchorPerfStart)anchorPerfStart=now;
             updateQuickSettingsAnchor(h);
@@ -785,7 +719,7 @@ void tick(HWND h) noexcept {
             GetCursorPos(&pt) && PtInRect(&screen,pt) &&
             MonitorFromPoint(pt,MONITOR_DEFAULTTONULL)==MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST) &&
             screen.right-screen.left>screen.bottom-screen.top;
-        bool desktopPending=updateDesktop(h,screen,pt,inHost) || rowPending;
+        bool desktopPending=updateDesktop(h,screen,pt,inHost);
         const bool inside=enabled && inHost;
         bool report=debug && now>=ready && lastReport==0 && (!inside || now-ready>=3000);
         if(debug && sample.phase){
