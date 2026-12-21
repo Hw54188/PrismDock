@@ -6,8 +6,24 @@ func=src[src.index('inline void smoothMotion'):src.index('struct Node')]
 with tempfile.TemporaryDirectory() as tmp:
     file=Path(tmp)/'motion-test.cpp'
     out=file.with_suffix('.exe')
-    file.write_text('#include <cmath>\n#include <cassert>\n#include <cstdio>\n'+func+r"""
+    file.write_text('#include <algorithm>\n#include <cmath>\n#include <cassert>\n#include <cstdio>\n'+func+r"""
 int main(){
+    for(double x:{1561.97,1539.70}){
+        double tray=x>1550?1592:1570;
+        double s=1.35, dx=.55, v=0, vx=0;
+        for(int i=0;i<60;++i){
+            // Click while hovered, leave immediately and return during native motion.
+            IconTarget goal;
+            if(i==0 || i==9)goal.scale=1.35;
+            if(i<22)goal.avoidTray(x+44,tray,44,24);
+            smoothMotion(s,v,goal.scale,.016,29.,.0008);
+            smoothMotion(dx,vx,goal.shift,.016,29.,.015);
+            goal.constrain(24,s,dx,v,vx);
+            if(i<22)assert(x+22+12*s+dx<=tray-2+1e-8);
+        }
+        assert(s==1 && dx==0 && v==0 && vx==0);
+    }
+
     for(int steps=4;steps<=16;steps*=2){
         double s=1,v=0;
         for(int i=0;i<steps;i++){

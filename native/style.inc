@@ -1,10 +1,6 @@
 using namespace prism;
-    peak=std::clamp(Wh_GetIntSetting(L"Motion.Magnify"),100,150);
-    radius=std::clamp(Wh_GetIntSetting(L"Motion.Radius"),40,220);
     debug=Wh_GetIntSetting(L"Advanced.Diagnostics")!=0;
-    BOOL animations=TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
-    enabled=animations!=FALSE && Wh_GetIntSetting(L"Motion.Animation")!=0;
+    if(!quickSettings::shellHost)refreshMotion();
     plates=Wh_GetIntSetting(L"Layout.AppBackground")!=0;
     // All raw optical values go through the generated Material policy. With
     // the default custom recipe the numbers are exactly the 0.5.x clamps.

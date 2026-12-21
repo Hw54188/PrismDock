@@ -216,8 +216,7 @@ void RefreshShellPositions() {
 }
 
 bool ExplorerStyleChanged(ExplorerScene const& a, ExplorerScene const& b) {
-    return a.animation != b.animation || a.magnify != b.magnify ||
-           a.radius != b.radius || a.appBackground != b.appBackground ||
+    return a.appBackground != b.appBackground ||
            a.singleLine != b.singleLine || a.gridIcon != b.gridIcon ||
            a.glassAlpha != b.glassAlpha || a.blur != b.blur ||
            a.corner != b.corner || a.refraction != b.refraction ||
@@ -439,6 +438,16 @@ void Wh_ModSettingsChanged() {
     if (prismMod::ExplorerStyleChanged(previous, next)) {
         prismMod::RebuildExplorer();
         return;
+    }
+    // Motion settings never require rebuilding glass, anchors or native layouts.
+    if (previous.animation != next.animation || previous.magnify != next.magnify ||
+        previous.radius != next.radius) {
+        if (auto taskbar = GetTaskbarUiWnd()) {
+            RunFromWindowThread(taskbar, [](PVOID) {
+                prism::motionSettingsDirty = true;
+                for (auto h : g_taskbarSurfaceSubclassedWindows) prism::requestFrame(h);
+            }, nullptr);
+        }
     }
     if (previous.quickSettings != next.quickSettings ||
         previous.measureOnly != next.measureOnly) {

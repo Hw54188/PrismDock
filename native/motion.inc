@@ -27,6 +27,25 @@ inline void smoothMotion(double& x,double& v,double goal,double dt,double omega,
     v=(v-omega*k*dt)*decay;
     if(std::abs(x-goal)<eps && std::abs(v)<eps*omega){x=goal;v=0;}
 }
+struct IconTarget {
+    double scale=1, shift=0, available=0;
+    void avoidTray(double right,double trayLeft,double boxWidth,double iconWidth){
+        if(right<=trayLeft)return;
+        const double overlap=right-trayLeft;
+        const double room=boxWidth-overlap-4.; // 2 DIP on either side.
+        if(room<=4.)return;
+        available=room/iconWidth;
+        scale=std::min(scale,available);
+        shift=-overlap*.5;
+    }
+    void constrain(double width,double& zoom,double& dx,double& zoomSpeed,double& speed) const {
+        if(!available)return;
+        if(zoom>available){zoom=available;zoomSpeed=0;}
+        const double slack=(available-zoom)*width*.5;
+        const double safe=std::clamp(dx,shift-slack,shift+slack);
+        if(dx!=safe){dx=safe;speed=0;}
+    }
+};
 struct Node {
     winrt::weak_ref<F> weak;
     std::wstring kind;
@@ -137,11 +156,30 @@ void setHighlightOwner(DependencyObject const& elementDo,wf::IInspectable const&
 thread_local bool debug=false, busy=false, enabled=true;
 thread_local int radius=96, peak=130;
 thread_local ULONGLONG ready=0, lastReport=0;
-thread_local HWND settledHost=nullptr;
-thread_local uint64_t settledRevision=0;
-thread_local ULONGLONG reflowUntil=0;
-thread_local POINT lastCursor{-1,-1};
-thread_local bool settled=false;
+struct HostMotion {
+    POINT cursor{-1,-1};
+    uint64_t revision=0;
+    bool settled=false;
+    double trayLeft=0;
+    static constexpr ULONGLONG maxTrackMs=1000, initialTrackMs=300;
+    ULONGLONG trackUntil=0;
+    unsigned stableFrames=0;
+
+    void beginReflow(ULONGLONG now){
+        settled=false;
+        stableFrames=0;
+        trackUntil=now+maxTrackMs;
+    }
+    void finishFrame(ULONGLONG now,bool moving){
+        if(!trackUntil)return;
+        // Native transforms can start late and outlast the first 300 ms.
+        if(moving || now+(maxTrackMs-initialTrackMs)<trackUntil)stableFrames=0;
+        else ++stableFrames;
+        if(now>=trackUntil || stableFrames>=4)trackUntil=0;
+    }
+};
+thread_local std::unordered_map<HWND,HostMotion> hostMotion;
+thread_local bool motionSettingsDirty=false;
 thread_local bool recorded=false;
 thread_local HHOOK mouseWakeHook=nullptr;
 thread_local bool mouseWakeTried=false;
@@ -255,7 +293,13 @@ LRESULT CALLBACK mouseWakeProc(int code,WPARAM message,LPARAM data){
             ++motionButtons;
             // Native button transforms continue after the click, even if
             // neither LayoutUpdated nor another pointer move is delivered.
-            reflowUntil=GetTickCount64()+300;
+            if(enabled && data){
+                auto pt=reinterpret_cast<const MOUSEHOOKSTRUCT*>(data)->pt;
+                for(auto& [host,state]:hostMotion){
+                    RECT r{};
+                    if(GetWindowRect(host,&r) && PtInRect(&r,pt))state.beginReflow(GetTickCount64());
+                }
+            }
 #ifdef PRISM_PROBE
             lastButtonTick=GetTickCount64();lastButtonMessage=(int)message;
             GetCursorPos(&lastButtonPoint);
@@ -312,7 +356,7 @@ void forgetHost(HWND h) noexcept {
     KillTimer(h,timerId());
     fastTimerHosts.erase(h);
     anchorCache.erase(h);
-    if(settledHost==h){settledHost=nullptr;settled=false;}
+    hostMotion.erase(h);
 }
 thread_local uint64_t anchorRevision=1;
 thread_local uint64_t geometryRevision=1;
@@ -416,7 +460,7 @@ void observe(ElementId id, F const& e) noexcept {
                     }catch(...){}
                 });
         }
-        nodes.emplace(id,n);settled=false;
+        nodes.emplace(id,n);
         ++geometryRevision;
         if(n->kind==L"quickSettings")++anchorRevision;
         if(n->kind==L"image")try{
@@ -432,6 +476,33 @@ void forget(ElementId id) noexcept {
     auto n=i->second;nodes.erase(i);n->release();
     ++geometryRevision;
     if(anchor)++anchorRevision;
+}
+bool animationsEnabled(){
+    BOOL animations=TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
+    return animations && Wh_GetIntSetting(L"Motion.Animation")!=0;
+}
+void refreshMotion(){
+    motionSettingsDirty=false;
+    const bool next=animationsEnabled();
+    const int nextPeak=std::clamp(Wh_GetIntSetting(L"Motion.Magnify"),100,150);
+    const int nextRadius=std::clamp(Wh_GetIntSetting(L"Motion.Radius"),40,220);
+    if(enabled==next && peak==nextPeak && radius==nextRadius)return;
+    enabled=next;
+    peak=nextPeak;
+    radius=nextRadius;
+    for(auto& [h,state]:hostMotion){
+        state.settled=false;
+        if(!enabled)state={};
+        requestFrame(h);
+    }
+    std::vector<std::shared_ptr<Node>> active;
+    for(auto& [id,n]:nodes)if(n->chevron || n->transform)active.push_back(n);
+    for(auto& n:active){
+        if(n->chevron)n->chevron->setMotion(enabled);
+        if(!enabled && n->transform)n->release();
+    }
+    if(debug)lastReport=0;
 }
 void refreshQuickSettingsAnchors() noexcept {
     ++anchorRevision;
@@ -463,8 +534,8 @@ void stop() noexcept {
     highlightCalls=highlightBadBrush=highlightBadAlpha=0;
     auto old=std::move(nodes);
     for(auto& [id,n]:old)n->release();
-    ResetThreadLocal(nodes);sample={};ready=lastReport=reflowUntil=0;
-    settledHost=nullptr;settled=false;recorded=false;
+    ResetThreadLocal(nodes);sample={};ready=lastReport=0;
+    hostMotion.clear();motionSettingsDirty=false;recorded=false;
 #ifdef PRISM_PROBE
     lastTrayDetail.clear();
 #endif
@@ -558,7 +629,9 @@ void updateQuickSettingsAnchor(HWND taskbar) {
     if(cache.found)quickSettings::PublishAnchor(taskbar,cache.point);
     else quickSettings::ClearAnchor(taskbar);
 }
-bool animate(Node& n,F const& e,double target,double shift) {
+using FrameTime=std::chrono::steady_clock::time_point;
+bool animate(Node& n,F const& e,IconTarget goal,FrameTime now) {
+    const double target=goal.scale,shift=goal.shift;
     if(!n.transform){
         if(target<=1.001 && std::abs(shift)<.05) return false;
         // Only take over a default or identity matrix. Do not touch a binding
@@ -579,14 +652,14 @@ bool animate(Node& n,F const& e,double target,double shift) {
         n.previous=prev;e.RenderTransform(t);n.transform=t;
     }
     if(e.RenderTransform()!=n.transform){n.release();return false;}
-    auto now=std::chrono::steady_clock::now();
     double dt=std::chrono::duration<double>(now-n.stamp).count();
     if(dt>.09)dt=.016;
     n.stamp=now;
     double omega=target>n.scale?34.:29.;
     smoothMotion(n.scale,n.zoomSpeed,target,dt,omega,.0008);
     smoothMotion(n.offset,n.offsetSpeed,shift,dt,omega,.015);
-    if(n.scale==1 && n.offset==0){n.release();return false;}
+    if(goal.available)goal.constrain(e.ActualWidth(),n.scale,n.offset,n.zoomSpeed,n.offsetSpeed);
+    if(n.scale==1 && n.offset==0 && target==1 && shift==0){n.release();return false;}
     if(n.scale!=n.writtenScale){
         n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
         n.writtenScale=n.scale;
@@ -620,7 +693,7 @@ int desktopState(Rect const& r,double x,double y,bool pressed){
     if(x<r.X || x>=r.X+r.Width || y<r.Y || y>=r.Y+r.Height)return 0;
     return pressed?2:1;
 }
-bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost){
+bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost,FrameTime now){
     bool pending=false;
     for(auto const& [id,n]:nodes){
         if(n->kind!=L"pipe"||(!inHost && !n->desktopLight))continue;
@@ -642,7 +715,6 @@ bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost){
         double target=lightTarget(next),level=n->desktopLight;
         n->desktopTarget=next;
         if(level==0 && !next)continue;
-        auto now=std::chrono::steady_clock::now();
         double elapsed=std::chrono::duration<double>(now-n->stamp).count();
         n->stamp=now;
         if(!enabled || next==2)level=target;
@@ -698,6 +770,8 @@ void tick(HWND h) noexcept {
                 geoReads=geoHits=0;
             }
         }
+        if(motionSettingsDirty)refreshMotion();
+        auto& motion=hostMotion[h];
         if(!ready)ready=now+850;
         RECT screen{};POINT pt{};
         if(!GetWindowRect(h,&screen))return;
@@ -719,7 +793,8 @@ void tick(HWND h) noexcept {
             GetCursorPos(&pt) && PtInRect(&screen,pt) &&
             MonitorFromPoint(pt,MONITOR_DEFAULTTONULL)==MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST) &&
             screen.right-screen.left>screen.bottom-screen.top;
-        bool desktopPending=updateDesktop(h,screen,pt,inHost);
+        const auto frameTime=std::chrono::steady_clock::now();
+        bool desktopPending=updateDesktop(h,screen,pt,inHost,frameTime);
         const bool inside=enabled && inHost;
         bool report=debug && now>=ready && lastReport==0 && (!inside || now-ready>=3000);
         if(debug && sample.phase){
@@ -749,15 +824,14 @@ void tick(HWND h) noexcept {
             sample={};
         }
         ensureMouseWakeHook();
-        if(!inside && !report && !desktopPending && !hasVisuals(h)){
+        bool tracking=motion.trackUntil!=0;
+        if(!inside)motion.settled=false;
+        if(!tracking && !inside && !report && !desktopPending && !hasVisuals(h)){
             schedule(h,false,false);
             return;
         }
-        // Discard transient boxes once, after the shell's animation settles.
-        if(reflowUntil && now>=reflowUntil){reflowUntil=0;++geometryRevision;}
-        const bool tracking=inside && peak>100 && reflowUntil!=0;
-        if(inside && !report && !tracking && settled && settledHost==h &&
-           settledRevision==geometryRevision && lastCursor.x==pt.x && lastCursor.y==pt.y
+        if(inside && !report && !tracking && motion.settled &&
+           motion.revision==geometryRevision && motion.cursor.x==pt.x && motion.cursor.y==pt.y
 #ifdef PRISM_PROBE
            && !debug
 #endif
@@ -765,10 +839,9 @@ void tick(HWND h) noexcept {
             schedule(h,desktopPending,hasVisuals(h));
             return;
         }
-        if(inside){
-            lastCursor=pt;settledHost=h;settledRevision=geometryRevision;
-            settled=!tracking;
-        }else if(settledHost==h)settled=false;
+        motion.cursor=pt;
+        motion.revision=geometryRevision;
+        motion.settled=false;
         std::vector<std::shared_ptr<Node>> copy;
         copy.reserve(nodes.size());
         for(auto& [id,n]:nodes)copy.push_back(n);
@@ -785,6 +858,13 @@ void tick(HWND h) noexcept {
             auto box=bounds(e,xr.Content());
             if(box.Width>0&&box.X>0){trayLeft=box.X;trayKnown=true;break;}
         }catch(...){}
+        bool geometryMoving=motion.trayLeft!=(trayKnown?trayLeft:0.);
+        // Layout can also change without a click (IME, tray icons, app launch).
+        if(enabled && geometryMoving && motion.trayLeft && trayKnown && !tracking){
+            motion.beginReflow(now);
+            tracking=true;
+        }
+        motion.trayLeft=trayKnown?trayLeft:0.;
         for(auto const& item:copy)try{
             auto& n=*item;
             if(!report && n.kind!=L"image" && n.kind!=L"glare" && !(debug && n.kind==L"preview"))continue;
@@ -812,7 +892,7 @@ void tick(HWND h) noexcept {
                 auto brush=fill ? fill.try_as<Media::LinearGradientBrush>() : nullptr;
                 if(!brush || brush.GradientStops().Size()!=3)continue;
                 Rect r{};
-                if(n.boxValid && n.boxRevision==geometryRevision){r=n.cachedBox;++geoHits;}
+                if(!tracking && n.boxValid && n.boxRevision==geometryRevision){r=n.cachedBox;++geoHits;}
                 else{
                     r=bounds(e,content);
                     n.cachedBox=r;n.boxRevision=geometryRevision;n.boxValid=true;++geoReads;
@@ -852,7 +932,7 @@ void tick(HWND h) noexcept {
                     probe.eligible++;
                     if(enabled && !sample.phase && !n.transform && peak>100 && !inside){
                         auto before=bounds(e,content);
-                        if(animate(n,e,1.25,.5) && n.transform && n.transform.ScaleX()>1.01){
+                        if(animate(n,e,{1.25,.5},frameTime) && n.transform && n.transform.ScaleX()>1.01){
                             sample.tested=item;
                             sample.phase=1;sample.original=before.Width;
                             probe.transform=1;
@@ -862,10 +942,12 @@ void tick(HWND h) noexcept {
                     }
                 }
             }
-            double goal=1,shift=0;
-            bool bounded=false;
-            double boundScale=1,boundLeft=0,boundRight=0,boundCenter=0;
-            if(inside && peak>100 && e.ActualHeight()>8 && e.ActualWidth()>8 && e.Visibility()==Visibility::Visible){
+            IconTarget goal;
+            const bool magnify=inside && peak>100;
+            // Leaving the Dock ends hover, not native reflow or the return spring.
+            if(!magnify && !tracking && !n.transform)continue;
+            const double width=e.ActualWidth(),height=e.ActualHeight();
+            if(enabled && height>8 && width>8 && e.Visibility()==Visibility::Visible){
                 Rect box{};
                 bool haveBox=false;
                 // Only the edge and the buttons near the pointer need live
@@ -873,61 +955,32 @@ void tick(HWND h) noexcept {
                 const bool cached=n.boxValid && n.boxRevision==geometryRevision;
                 const double center=n.cachedBox.X+n.cachedBox.Width*.5;
                 const bool nearPointer=std::abs((pt.x-screen.left)/dpi-center)<radius+n.cachedBox.Width;
-                const bool nearTray=trayKnown && n.cachedBox.X+n.cachedBox.Width>=trayLeft-1.;
+                const bool nearTray=trayKnown && n.cachedBox.X+n.cachedBox.Width>=trayLeft-(tracking?n.cachedBox.Width:1.);
                 if(cached && !nearTray && !(tracking && (nearPointer || n.transform))){
                     box=n.cachedBox;haveBox=true;++geoHits;
                 }
                 else if(auto b=buttonFor(e)){
                     box=bounds(b,content);
+                    if(tracking && (!n.boxValid || std::abs(box.X-n.cachedBox.X)>.01 ||
+                                    box.Width!=n.cachedBox.Width))geometryMoving=true;
                     n.cachedBox=box;n.boxRevision=geometryRevision;n.boxValid=true;haveBox=true;++geoReads;
                 }
                 if(haveBox && box.Width>16 && box.Width<86 && box.Height>12){
+                    if(magnify){
                         double delta=(pt.x-screen.left)/dpi-(box.X+box.Width/2);
                         double t=std::clamp(std::abs(delta)/radius,0.,1.);
                         double wave=(1-t)*(1-t)*(1+2*t);
-                        double cap=std::min({peak*.01,(box.Height-12.)/e.ActualHeight(),
-                                             (box.Width-2.)/e.ActualWidth()});
-                        if(plates)cap=std::min(cap,30./std::max(e.ActualWidth(),e.ActualHeight()));
-                        goal+=std::max(0.,cap-1)*wave;
-                        if(!plates)shift=-std::clamp(delta/box.Width,-1.,1.)*wave*2.;
-                        // Do not let hover magnification paint into the tray.
-                        // During the native transient the last button itself can
-                        // overlap the tray; keep the icon in the free slot with
-                        // a 2 DIP clearance. Steady layout is unaffected.
-                        if(trayKnown && box.X+box.Width>trayLeft){
-                            constexpr double clearance=2.0;
-                            const double left=box.X+clearance,right=trayLeft-clearance;
-                            if(right-left>4.0){
-                                const double center=box.X+box.Width*.5;
-                                goal=std::min(goal,(right-left)/e.ActualWidth());
-                                shift=(left+right)*.5-center;
-                                bounded=true;boundScale=goal;boundLeft=left;
-                                boundRight=right;boundCenter=center;
-                            }
-                        }
+                        double cap=std::min({peak*.01,(box.Height-12.)/height,(box.Width-2.)/width});
+                        if(plates)cap=std::min(cap,30./std::max(width,height));
+                        goal.scale+=std::max(0.,cap-1)*wave;
+                        if(!plates)goal.shift=-std::clamp(delta/box.Width,-1.,1.)*wave*2.;
+                    }
+                    if(trayKnown)goal.avoidTray(box.X+box.Width,trayLeft,box.Width,width);
                 }
             }
-            const bool animated=animate(n,e,goal,shift);
-            if(bounded && n.transform){
-                bool corrected=false;
-                if(n.scale>boundScale){n.scale=boundScale;n.zoomSpeed=0;corrected=true;}
-                const double half=e.ActualWidth()*n.scale*.5;
-                const double minOffset=boundLeft-(boundCenter-half);
-                const double maxOffset=boundRight-(boundCenter+half);
-                if(minOffset<=maxOffset){
-                    const double clamped=std::clamp(n.offset,minOffset,maxOffset);
-                    if(clamped!=n.offset){n.offset=clamped;n.offsetSpeed=0;corrected=true;}
-                }
-                if(corrected){
-                    n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
-                    n.transform.TranslateX(n.offset);
-                    n.writtenScale=n.scale;n.writtenOffset=n.offset;
-                }
-            }
-            if(animated||bounded)count++;
-            if(n.transform && (n.scale!=goal || n.offset!=shift)){
+            if(animate(n,e,goal,frameTime))count++;
+            if(n.transform && (n.scale!=goal.scale || n.offset!=goal.shift)){
                 iconPending=true;
-                if(inside)settled=false;
             }
         }catch(...){item->release();}
         // [PRISM-TRACE] diagnostic-only geometry timeline for the click
@@ -1017,6 +1070,10 @@ void tick(HWND h) noexcept {
             }
         }
 #endif
+        motion.finishFrame(now,geometryMoving || iconPending);
+        // Distant cached buttons may still contain intermediate native positions.
+        if(tracking && !motion.trackUntil)++geometryRevision;
+        motion.settled=inside && !tracking && !iconPending && !sample.phase;
         bool fastNow=sample.phase || desktopPending || iconPending || tracking
 #ifdef PRISM_PROBE
             || (debug && inside)

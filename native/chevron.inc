@@ -104,6 +104,19 @@ struct Alignment {
     explicit Alignment(Controls::Grid const& grid, bool motion)
         : container(winrt::make_weak(grid)), animate(motion) {}
 
+    void setMotion(bool motion) noexcept {
+        animate=motion;
+        try {
+            if(!animate && spin){
+                if(icon && icon.RenderTransform()==spin->rotation)
+                    icon.ClearValue(UIElement::RenderTransformProperty());
+                spin.reset();
+            }else if(animate && icon && !spin){
+                if(auto grid=container.get())spin=Spin::attach(grid,icon);
+            }
+        } catch (...) {}
+    }
+
     void restore(FrameworkElement const& glyph) noexcept {
         if (!icon) return;
         spin.reset();
@@ -140,7 +153,11 @@ struct Alignment {
         if (icon) {
             if (border && Tree::GetParent(border) == grid && border.Child() == icon &&
                 border.Visibility() == Visibility::Visible && border.Opacity() > 0 &&
-                text.Opacity() == 0) return;
+                text.Opacity() == 0) {
+                // CommonStates can arrive after the first layout.
+                if(animate && !spin)setMotion(true);
+                return;
+            }
             restore(glyph);
         }
         for (int i = 0, count = Tree::GetChildrenCount(grid); i < count; ++i) {
@@ -172,7 +189,7 @@ struct Alignment {
             icon = centered;
             try {
                 child.Child(centered);
-                if(animate)try{spin=Spin::attach(grid,centered);}catch(...){}
+                setMotion(animate);
                 // Preserve the native presenter, its measured width and input.
                 text.Opacity(0);
                 if (text.Opacity() != 0) restore(glyph);

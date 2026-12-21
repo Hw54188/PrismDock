@@ -208,7 +208,6 @@ bool AdjustPosition(HWND window, WINDOWPOS& pos, PanelPosition& state) noexcept 
         return false;
     }
 
-    state.moved = true;
     pos.x = std::clamp(anchor.point.x - width / 2, left, right);
     // The native host is nearly monitor-height. Its XAML panel is bottom
     // aligned inside it. Keep the shell's vertical placement and animation.
@@ -224,6 +223,19 @@ bool AdjustPosition(HWND window, WINDOWPOS& pos, PanelPosition& state) noexcept 
     }
     RecordPositionStatus(L"Anchored");
     return true;
+}
+
+// SetWindowPos can synchronously reenter the subclass or destroy the panel.
+bool FinishPosition(HWND window, LONG targetX, BOOL success, bool anchored) noexcept {
+    RECT actual{};
+    const bool verified = success && GetWindowRect(window, &actual) &&
+        std::abs(actual.left - targetX) <= 1;
+    if (auto entry = panels.find(window); entry != panels.end()) {
+        entry->second.positioning = false;
+        if (verified) entry->second.moved = anchored;
+        else if (success) entry->second.moved = true;
+    }
+    return verified;
 }
 
 BOOL WINAPI SetWindowPosHook(HWND window, HWND after, int x, int y, int cx,
@@ -251,7 +263,12 @@ BOOL WINAPI SetWindowPosHook(HWND window, HWND after, int x, int y, int cx,
                         pos.flags &= ~SWP_NOMOVE;
                     }
                 }
-                if (!(pos.flags & SWP_NOMOVE)) state->second.moved = false;
+            }
+            if ((adjusted || state->second.moved) && !(pos.flags & SWP_NOMOVE)) {
+                state->second.positioning = true;
+                const BOOL result = setWindowPosOriginal(window, after, pos.x, pos.y, cx, cy, pos.flags);
+                FinishPosition(window, pos.x, result, adjusted);
+                return result;
             }
         }
     }
@@ -275,13 +292,7 @@ bool RestoreNativePosition(HWND window, PanelPosition& state) noexcept {
     state.positioning = true;
     const BOOL restored = SetWindowPos(window, nullptr, nativeX, before.top, 0, 0,
                                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    RECT actual{};
-    const bool verified = restored && GetWindowRect(window, &actual) &&
-        std::abs(actual.left - nativeX) <= 1;
-    if (auto entry = panels.find(window); entry != panels.end()) {
-        entry->second.positioning = false;
-        entry->second.moved = !verified;
-    }
+    const bool verified = FinishPosition(window, nativeX, restored, false);
     RecordPositionStatus(verified ? L"RestoredNativeVerified" : L"RestoreNativeFailed");
     return verified;
 }
@@ -308,14 +319,13 @@ void PositionVisiblePanel(HWND window, PanelPosition& state) noexcept {
         return;
     }
     if (pos.x == current.left && pos.y == current.top) {
+        state.moved = current.left != state.nativeX;
         return;
     }
     state.positioning = true;
-    SetWindowPos(window, nullptr, pos.x, pos.y, 0, 0,
-                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    if (auto entry = panels.find(window); entry != panels.end()) {
-        entry->second.positioning = false;
-    }
+    const BOOL result = SetWindowPos(window, nullptr, pos.x, pos.y, 0, 0,
+                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    FinishPosition(window, pos.x, result, true);
 }
 
 UINT InitializeMessage() noexcept {

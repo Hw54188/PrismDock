@@ -75,6 +75,10 @@ replace('    switch (uMsg) {\n        case WM_PAINT:\n            ResetTaskbarWi
         prism::tick(hWnd);
         return 0;
     }
+    if (uMsg == WM_SETTINGCHANGE) {
+        prism::motionSettingsDirty = true;
+        prism::requestFrame(hWnd);
+    }
     switch (uMsg) {
         case WM_PAINT:
             ResetTaskbarWindowSurface(hWnd);''')
@@ -198,8 +202,8 @@ if capture:
     replace("namespace prism {\nusing F=FrameworkElement;",
             "#include <winrt/Windows.UI.Xaml.Media.Imaging.h>\nnamespace prism {\nusing F=FrameworkElement;")
     replace('void tick(HWND h) noexcept {', part('checks/snapshot.inc') + part('checks/desktop.inc') + '\nvoid tick(HWND h) noexcept {')
-    replace('bool desktopPending=updateDesktop(h,screen,pt,inHost);',
-            'bool desktopPending=!snapshot::d.desktop && updateDesktop(h,screen,pt,inHost);')
+    replace('bool desktopPending=updateDesktop(h,screen,pt,inHost,frameTime);',
+            'bool desktopPending=!snapshot::d.desktop && updateDesktop(h,screen,pt,inHost,frameTime);')
     replace('        if(debug && sample.phase){', '        if(report)desktopTest::check();\n        if(debug && sample.phase){')
     replace('        bool report=debug', '        if(debug && now>=ready) snapshot::process(now);\n        bool report=debug')
     replace('void stop() noexcept {', 'namespace snapshot {void reset() noexcept;}\nvoid stop() noexcept {\n    snapshot::reset();')

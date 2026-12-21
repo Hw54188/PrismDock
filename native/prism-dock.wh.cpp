@@ -4,7 +4,7 @@
 // @name:zh-CN      棱镜 Dock
 // @description     Prism glass for the Windows 11 taskbar, Start menu and Quick Settings in one Windhawk mod
 // @description:zh-CN 一体式棱镜玻璃：任务栏 Dock、开始菜单与快速设置统一由一个 Windhawk 模块控制
-// @version         0.6.1
+// @version         0.6.4
 // @author          Prism Dock local project
 // @include         explorer.exe
 // @include         ShellHost.exe
@@ -729,7 +729,6 @@ bool AdjustPosition(HWND window, WINDOWPOS& pos, PanelPosition& state) noexcept 
         return false;
     }
 
-    state.moved = true;
     pos.x = std::clamp(anchor.point.x - width / 2, left, right);
     // The native host is nearly monitor-height. Its XAML panel is bottom
     // aligned inside it. Keep the shell's vertical placement and animation.
@@ -745,6 +744,19 @@ bool AdjustPosition(HWND window, WINDOWPOS& pos, PanelPosition& state) noexcept 
     }
     RecordPositionStatus(L"Anchored");
     return true;
+}
+
+// SetWindowPos can synchronously reenter the subclass or destroy the panel.
+bool FinishPosition(HWND window, LONG targetX, BOOL success, bool anchored) noexcept {
+    RECT actual{};
+    const bool verified = success && GetWindowRect(window, &actual) &&
+        std::abs(actual.left - targetX) <= 1;
+    if (auto entry = panels.find(window); entry != panels.end()) {
+        entry->second.positioning = false;
+        if (verified) entry->second.moved = anchored;
+        else if (success) entry->second.moved = true;
+    }
+    return verified;
 }
 
 BOOL WINAPI SetWindowPosHook(HWND window, HWND after, int x, int y, int cx,
@@ -772,7 +784,12 @@ BOOL WINAPI SetWindowPosHook(HWND window, HWND after, int x, int y, int cx,
                         pos.flags &= ~SWP_NOMOVE;
                     }
                 }
-                if (!(pos.flags & SWP_NOMOVE)) state->second.moved = false;
+            }
+            if ((adjusted || state->second.moved) && !(pos.flags & SWP_NOMOVE)) {
+                state->second.positioning = true;
+                const BOOL result = setWindowPosOriginal(window, after, pos.x, pos.y, cx, cy, pos.flags);
+                FinishPosition(window, pos.x, result, adjusted);
+                return result;
             }
         }
     }
@@ -796,13 +813,7 @@ bool RestoreNativePosition(HWND window, PanelPosition& state) noexcept {
     state.positioning = true;
     const BOOL restored = SetWindowPos(window, nullptr, nativeX, before.top, 0, 0,
                                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    RECT actual{};
-    const bool verified = restored && GetWindowRect(window, &actual) &&
-        std::abs(actual.left - nativeX) <= 1;
-    if (auto entry = panels.find(window); entry != panels.end()) {
-        entry->second.positioning = false;
-        entry->second.moved = !verified;
-    }
+    const bool verified = FinishPosition(window, nativeX, restored, false);
     RecordPositionStatus(verified ? L"RestoredNativeVerified" : L"RestoreNativeFailed");
     return verified;
 }
@@ -829,14 +840,13 @@ void PositionVisiblePanel(HWND window, PanelPosition& state) noexcept {
         return;
     }
     if (pos.x == current.left && pos.y == current.top) {
+        state.moved = current.left != state.nativeX;
         return;
     }
     state.positioning = true;
-    SetWindowPos(window, nullptr, pos.x, pos.y, 0, 0,
-                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    if (auto entry = panels.find(window); entry != panels.end()) {
-        entry->second.positioning = false;
-    }
+    const BOOL result = SetWindowPos(window, nullptr, pos.x, pos.y, 0, 0,
+                                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    FinishPosition(window, pos.x, result, true);
 }
 
 UINT InitializeMessage() noexcept {
@@ -9669,6 +9679,19 @@ struct Alignment {
     explicit Alignment(Controls::Grid const& grid, bool motion)
         : container(winrt::make_weak(grid)), animate(motion) {}
 
+    void setMotion(bool motion) noexcept {
+        animate=motion;
+        try {
+            if(!animate && spin){
+                if(icon && icon.RenderTransform()==spin->rotation)
+                    icon.ClearValue(UIElement::RenderTransformProperty());
+                spin.reset();
+            }else if(animate && icon && !spin){
+                if(auto grid=container.get())spin=Spin::attach(grid,icon);
+            }
+        } catch (...) {}
+    }
+
     void restore(FrameworkElement const& glyph) noexcept {
         if (!icon) return;
         spin.reset();
@@ -9705,7 +9728,11 @@ struct Alignment {
         if (icon) {
             if (border && Tree::GetParent(border) == grid && border.Child() == icon &&
                 border.Visibility() == Visibility::Visible && border.Opacity() > 0 &&
-                text.Opacity() == 0) return;
+                text.Opacity() == 0) {
+                // CommonStates can arrive after the first layout.
+                if(animate && !spin)setMotion(true);
+                return;
+            }
             restore(glyph);
         }
         for (int i = 0, count = Tree::GetChildrenCount(grid); i < count; ++i) {
@@ -9737,7 +9764,7 @@ struct Alignment {
             icon = centered;
             try {
                 child.Child(centered);
-                if(animate)try{spin=Spin::attach(grid,centered);}catch(...){}
+                setMotion(animate);
                 // Preserve the native presenter, its measured width and input.
                 text.Opacity(0);
                 if (text.Opacity() != 0) restore(glyph);
@@ -9779,6 +9806,25 @@ inline void smoothMotion(double& x,double& v,double goal,double dt,double omega,
     v=(v-omega*k*dt)*decay;
     if(std::abs(x-goal)<eps && std::abs(v)<eps*omega){x=goal;v=0;}
 }
+struct IconTarget {
+    double scale=1, shift=0, available=0;
+    void avoidTray(double right,double trayLeft,double boxWidth,double iconWidth){
+        if(right<=trayLeft)return;
+        const double overlap=right-trayLeft;
+        const double room=boxWidth-overlap-4.; // 2 DIP on either side.
+        if(room<=4.)return;
+        available=room/iconWidth;
+        scale=std::min(scale,available);
+        shift=-overlap*.5;
+    }
+    void constrain(double width,double& zoom,double& dx,double& zoomSpeed,double& speed) const {
+        if(!available)return;
+        if(zoom>available){zoom=available;zoomSpeed=0;}
+        const double slack=(available-zoom)*width*.5;
+        const double safe=std::clamp(dx,shift-slack,shift+slack);
+        if(dx!=safe){dx=safe;speed=0;}
+    }
+};
 struct Node {
     winrt::weak_ref<F> weak;
     std::wstring kind;
@@ -9889,11 +9935,30 @@ void setHighlightOwner(DependencyObject const& elementDo,wf::IInspectable const&
 thread_local bool debug=false, busy=false, enabled=true;
 thread_local int radius=96, peak=130;
 thread_local ULONGLONG ready=0, lastReport=0;
-thread_local HWND settledHost=nullptr;
-thread_local uint64_t settledRevision=0;
-thread_local ULONGLONG reflowUntil=0;
-thread_local POINT lastCursor{-1,-1};
-thread_local bool settled=false;
+struct HostMotion {
+    POINT cursor{-1,-1};
+    uint64_t revision=0;
+    bool settled=false;
+    double trayLeft=0;
+    static constexpr ULONGLONG maxTrackMs=1000, initialTrackMs=300;
+    ULONGLONG trackUntil=0;
+    unsigned stableFrames=0;
+
+    void beginReflow(ULONGLONG now){
+        settled=false;
+        stableFrames=0;
+        trackUntil=now+maxTrackMs;
+    }
+    void finishFrame(ULONGLONG now,bool moving){
+        if(!trackUntil)return;
+        // Native transforms can start late and outlast the first 300 ms.
+        if(moving || now+(maxTrackMs-initialTrackMs)<trackUntil)stableFrames=0;
+        else ++stableFrames;
+        if(now>=trackUntil || stableFrames>=4)trackUntil=0;
+    }
+};
+thread_local std::unordered_map<HWND,HostMotion> hostMotion;
+thread_local bool motionSettingsDirty=false;
 thread_local bool recorded=false;
 thread_local HHOOK mouseWakeHook=nullptr;
 thread_local bool mouseWakeTried=false;
@@ -9921,7 +9986,13 @@ LRESULT CALLBACK mouseWakeProc(int code,WPARAM message,LPARAM data){
             ++motionButtons;
             // Native button transforms continue after the click, even if
             // neither LayoutUpdated nor another pointer move is delivered.
-            reflowUntil=GetTickCount64()+300;
+            if(enabled && data){
+                auto pt=reinterpret_cast<const MOUSEHOOKSTRUCT*>(data)->pt;
+                for(auto& [host,state]:hostMotion){
+                    RECT r{};
+                    if(GetWindowRect(host,&r) && PtInRect(&r,pt))state.beginReflow(GetTickCount64());
+                }
+            }
         }
         for(auto host:g_taskbarSurfaceSubclassedWindows)requestFrame(host);
     }
@@ -9974,7 +10045,7 @@ void forgetHost(HWND h) noexcept {
     KillTimer(h,timerId());
     fastTimerHosts.erase(h);
     anchorCache.erase(h);
-    if(settledHost==h){settledHost=nullptr;settled=false;}
+    hostMotion.erase(h);
 }
 thread_local uint64_t anchorRevision=1;
 thread_local uint64_t geometryRevision=1;
@@ -10078,7 +10149,7 @@ void observe(ElementId id, F const& e) noexcept {
                     }catch(...){}
                 });
         }
-        nodes.emplace(id,n);settled=false;
+        nodes.emplace(id,n);
         ++geometryRevision;
         if(n->kind==L"quickSettings")++anchorRevision;
         if(n->kind==L"image")try{
@@ -10094,6 +10165,33 @@ void forget(ElementId id) noexcept {
     auto n=i->second;nodes.erase(i);n->release();
     ++geometryRevision;
     if(anchor)++anchorRevision;
+}
+bool animationsEnabled(){
+    BOOL animations=TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
+    return animations && Wh_GetIntSetting(L"Motion.Animation")!=0;
+}
+void refreshMotion(){
+    motionSettingsDirty=false;
+    const bool next=animationsEnabled();
+    const int nextPeak=std::clamp(Wh_GetIntSetting(L"Motion.Magnify"),100,150);
+    const int nextRadius=std::clamp(Wh_GetIntSetting(L"Motion.Radius"),40,220);
+    if(enabled==next && peak==nextPeak && radius==nextRadius)return;
+    enabled=next;
+    peak=nextPeak;
+    radius=nextRadius;
+    for(auto& [h,state]:hostMotion){
+        state.settled=false;
+        if(!enabled)state={};
+        requestFrame(h);
+    }
+    std::vector<std::shared_ptr<Node>> active;
+    for(auto& [id,n]:nodes)if(n->chevron || n->transform)active.push_back(n);
+    for(auto& n:active){
+        if(n->chevron)n->chevron->setMotion(enabled);
+        if(!enabled && n->transform)n->release();
+    }
+    if(debug)lastReport=0;
 }
 void refreshQuickSettingsAnchors() noexcept {
     ++anchorRevision;
@@ -10125,8 +10223,8 @@ void stop() noexcept {
     highlightCalls=highlightBadBrush=highlightBadAlpha=0;
     auto old=std::move(nodes);
     for(auto& [id,n]:old)n->release();
-    ResetThreadLocal(nodes);sample={};ready=lastReport=reflowUntil=0;
-    settledHost=nullptr;settled=false;recorded=false;
+    ResetThreadLocal(nodes);sample={};ready=lastReport=0;
+    hostMotion.clear();motionSettingsDirty=false;recorded=false;
     anchorCalls=anchorComputes=anchorHits=0;anchorPerfStart=lastAnchorPerf=0;
 }
 F parent(F const& e){
@@ -10217,7 +10315,9 @@ void updateQuickSettingsAnchor(HWND taskbar) {
     if(cache.found)quickSettings::PublishAnchor(taskbar,cache.point);
     else quickSettings::ClearAnchor(taskbar);
 }
-bool animate(Node& n,F const& e,double target,double shift) {
+using FrameTime=std::chrono::steady_clock::time_point;
+bool animate(Node& n,F const& e,IconTarget goal,FrameTime now) {
+    const double target=goal.scale,shift=goal.shift;
     if(!n.transform){
         if(target<=1.001 && std::abs(shift)<.05) return false;
         // Only take over a default or identity matrix. Do not touch a binding
@@ -10238,14 +10338,14 @@ bool animate(Node& n,F const& e,double target,double shift) {
         n.previous=prev;e.RenderTransform(t);n.transform=t;
     }
     if(e.RenderTransform()!=n.transform){n.release();return false;}
-    auto now=std::chrono::steady_clock::now();
     double dt=std::chrono::duration<double>(now-n.stamp).count();
     if(dt>.09)dt=.016;
     n.stamp=now;
     double omega=target>n.scale?34.:29.;
     smoothMotion(n.scale,n.zoomSpeed,target,dt,omega,.0008);
     smoothMotion(n.offset,n.offsetSpeed,shift,dt,omega,.015);
-    if(n.scale==1 && n.offset==0){n.release();return false;}
+    if(goal.available)goal.constrain(e.ActualWidth(),n.scale,n.offset,n.zoomSpeed,n.offsetSpeed);
+    if(n.scale==1 && n.offset==0 && target==1 && shift==0){n.release();return false;}
     if(n.scale!=n.writtenScale){
         n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
         n.writtenScale=n.scale;
@@ -10279,7 +10379,7 @@ int desktopState(Rect const& r,double x,double y,bool pressed){
     if(x<r.X || x>=r.X+r.Width || y<r.Y || y>=r.Y+r.Height)return 0;
     return pressed?2:1;
 }
-bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost){
+bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost,FrameTime now){
     bool pending=false;
     for(auto const& [id,n]:nodes){
         if(n->kind!=L"pipe"||(!inHost && !n->desktopLight))continue;
@@ -10301,7 +10401,6 @@ bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost){
         double target=lightTarget(next),level=n->desktopLight;
         n->desktopTarget=next;
         if(level==0 && !next)continue;
-        auto now=std::chrono::steady_clock::now();
         double elapsed=std::chrono::duration<double>(now-n->stamp).count();
         n->stamp=now;
         if(!enabled || next==2)level=target;
@@ -10354,6 +10453,8 @@ void tick(HWND h) noexcept {
                 geoReads=geoHits=0;
             }
         }
+        if(motionSettingsDirty)refreshMotion();
+        auto& motion=hostMotion[h];
         if(!ready)ready=now+850;
         RECT screen{};POINT pt{};
         if(!GetWindowRect(h,&screen))return;
@@ -10375,7 +10476,8 @@ void tick(HWND h) noexcept {
             GetCursorPos(&pt) && PtInRect(&screen,pt) &&
             MonitorFromPoint(pt,MONITOR_DEFAULTTONULL)==MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST) &&
             screen.right-screen.left>screen.bottom-screen.top;
-        bool desktopPending=updateDesktop(h,screen,pt,inHost);
+        const auto frameTime=std::chrono::steady_clock::now();
+        bool desktopPending=updateDesktop(h,screen,pt,inHost,frameTime);
         const bool inside=enabled && inHost;
         bool report=debug && now>=ready && lastReport==0 && (!inside || now-ready>=3000);
         if(debug && sample.phase){
@@ -10405,23 +10507,21 @@ void tick(HWND h) noexcept {
             sample={};
         }
         ensureMouseWakeHook();
-        if(!inside && !report && !desktopPending && !hasVisuals(h)){
+        bool tracking=motion.trackUntil!=0;
+        if(!inside)motion.settled=false;
+        if(!tracking && !inside && !report && !desktopPending && !hasVisuals(h)){
             schedule(h,false,false);
             return;
         }
-        // Discard transient boxes once, after the shell's animation settles.
-        if(reflowUntil && now>=reflowUntil){reflowUntil=0;++geometryRevision;}
-        const bool tracking=inside && peak>100 && reflowUntil!=0;
-        if(inside && !report && !tracking && settled && settledHost==h &&
-           settledRevision==geometryRevision && lastCursor.x==pt.x && lastCursor.y==pt.y
+        if(inside && !report && !tracking && motion.settled &&
+           motion.revision==geometryRevision && motion.cursor.x==pt.x && motion.cursor.y==pt.y
         ){
             schedule(h,desktopPending,hasVisuals(h));
             return;
         }
-        if(inside){
-            lastCursor=pt;settledHost=h;settledRevision=geometryRevision;
-            settled=!tracking;
-        }else if(settledHost==h)settled=false;
+        motion.cursor=pt;
+        motion.revision=geometryRevision;
+        motion.settled=false;
         std::vector<std::shared_ptr<Node>> copy;
         copy.reserve(nodes.size());
         for(auto& [id,n]:nodes)copy.push_back(n);
@@ -10438,6 +10538,13 @@ void tick(HWND h) noexcept {
             auto box=bounds(e,xr.Content());
             if(box.Width>0&&box.X>0){trayLeft=box.X;trayKnown=true;break;}
         }catch(...){}
+        bool geometryMoving=motion.trayLeft!=(trayKnown?trayLeft:0.);
+        // Layout can also change without a click (IME, tray icons, app launch).
+        if(enabled && geometryMoving && motion.trayLeft && trayKnown && !tracking){
+            motion.beginReflow(now);
+            tracking=true;
+        }
+        motion.trayLeft=trayKnown?trayLeft:0.;
         for(auto const& item:copy)try{
             auto& n=*item;
             if(!report && n.kind!=L"image" && n.kind!=L"glare" && !(debug && n.kind==L"preview"))continue;
@@ -10465,7 +10572,7 @@ void tick(HWND h) noexcept {
                 auto brush=fill ? fill.try_as<Media::LinearGradientBrush>() : nullptr;
                 if(!brush || brush.GradientStops().Size()!=3)continue;
                 Rect r{};
-                if(n.boxValid && n.boxRevision==geometryRevision){r=n.cachedBox;++geoHits;}
+                if(!tracking && n.boxValid && n.boxRevision==geometryRevision){r=n.cachedBox;++geoHits;}
                 else{
                     r=bounds(e,content);
                     n.cachedBox=r;n.boxRevision=geometryRevision;n.boxValid=true;++geoReads;
@@ -10505,7 +10612,7 @@ void tick(HWND h) noexcept {
                     probe.eligible++;
                     if(enabled && !sample.phase && !n.transform && peak>100 && !inside){
                         auto before=bounds(e,content);
-                        if(animate(n,e,1.25,.5) && n.transform && n.transform.ScaleX()>1.01){
+                        if(animate(n,e,{1.25,.5},frameTime) && n.transform && n.transform.ScaleX()>1.01){
                             sample.tested=item;
                             sample.phase=1;sample.original=before.Width;
                             probe.transform=1;
@@ -10515,10 +10622,12 @@ void tick(HWND h) noexcept {
                     }
                 }
             }
-            double goal=1,shift=0;
-            bool bounded=false;
-            double boundScale=1,boundLeft=0,boundRight=0,boundCenter=0;
-            if(inside && peak>100 && e.ActualHeight()>8 && e.ActualWidth()>8 && e.Visibility()==Visibility::Visible){
+            IconTarget goal;
+            const bool magnify=inside && peak>100;
+            // Leaving the Dock ends hover, not native reflow or the return spring.
+            if(!magnify && !tracking && !n.transform)continue;
+            const double width=e.ActualWidth(),height=e.ActualHeight();
+            if(enabled && height>8 && width>8 && e.Visibility()==Visibility::Visible){
                 Rect box{};
                 bool haveBox=false;
                 // Only the edge and the buttons near the pointer need live
@@ -10526,65 +10635,40 @@ void tick(HWND h) noexcept {
                 const bool cached=n.boxValid && n.boxRevision==geometryRevision;
                 const double center=n.cachedBox.X+n.cachedBox.Width*.5;
                 const bool nearPointer=std::abs((pt.x-screen.left)/dpi-center)<radius+n.cachedBox.Width;
-                const bool nearTray=trayKnown && n.cachedBox.X+n.cachedBox.Width>=trayLeft-1.;
+                const bool nearTray=trayKnown && n.cachedBox.X+n.cachedBox.Width>=trayLeft-(tracking?n.cachedBox.Width:1.);
                 if(cached && !nearTray && !(tracking && (nearPointer || n.transform))){
                     box=n.cachedBox;haveBox=true;++geoHits;
                 }
                 else if(auto b=buttonFor(e)){
                     box=bounds(b,content);
+                    if(tracking && (!n.boxValid || std::abs(box.X-n.cachedBox.X)>.01 ||
+                                    box.Width!=n.cachedBox.Width))geometryMoving=true;
                     n.cachedBox=box;n.boxRevision=geometryRevision;n.boxValid=true;haveBox=true;++geoReads;
                 }
                 if(haveBox && box.Width>16 && box.Width<86 && box.Height>12){
+                    if(magnify){
                         double delta=(pt.x-screen.left)/dpi-(box.X+box.Width/2);
                         double t=std::clamp(std::abs(delta)/radius,0.,1.);
                         double wave=(1-t)*(1-t)*(1+2*t);
-                        double cap=std::min({peak*.01,(box.Height-12.)/e.ActualHeight(),
-                                             (box.Width-2.)/e.ActualWidth()});
-                        if(plates)cap=std::min(cap,30./std::max(e.ActualWidth(),e.ActualHeight()));
-                        goal+=std::max(0.,cap-1)*wave;
-                        if(!plates)shift=-std::clamp(delta/box.Width,-1.,1.)*wave*2.;
-                        // Do not let hover magnification paint into the tray.
-                        // During the native transient the last button itself can
-                        // overlap the tray; keep the icon in the free slot with
-                        // a 2 DIP clearance. Steady layout is unaffected.
-                        if(trayKnown && box.X+box.Width>trayLeft){
-                            constexpr double clearance=2.0;
-                            const double left=box.X+clearance,right=trayLeft-clearance;
-                            if(right-left>4.0){
-                                const double center=box.X+box.Width*.5;
-                                goal=std::min(goal,(right-left)/e.ActualWidth());
-                                shift=(left+right)*.5-center;
-                                bounded=true;boundScale=goal;boundLeft=left;
-                                boundRight=right;boundCenter=center;
-                            }
-                        }
+                        double cap=std::min({peak*.01,(box.Height-12.)/height,(box.Width-2.)/width});
+                        if(plates)cap=std::min(cap,30./std::max(width,height));
+                        goal.scale+=std::max(0.,cap-1)*wave;
+                        if(!plates)goal.shift=-std::clamp(delta/box.Width,-1.,1.)*wave*2.;
+                    }
+                    if(trayKnown)goal.avoidTray(box.X+box.Width,trayLeft,box.Width,width);
                 }
             }
-            const bool animated=animate(n,e,goal,shift);
-            if(bounded && n.transform){
-                bool corrected=false;
-                if(n.scale>boundScale){n.scale=boundScale;n.zoomSpeed=0;corrected=true;}
-                const double half=e.ActualWidth()*n.scale*.5;
-                const double minOffset=boundLeft-(boundCenter-half);
-                const double maxOffset=boundRight-(boundCenter+half);
-                if(minOffset<=maxOffset){
-                    const double clamped=std::clamp(n.offset,minOffset,maxOffset);
-                    if(clamped!=n.offset){n.offset=clamped;n.offsetSpeed=0;corrected=true;}
-                }
-                if(corrected){
-                    n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
-                    n.transform.TranslateX(n.offset);
-                    n.writtenScale=n.scale;n.writtenOffset=n.offset;
-                }
-            }
-            if(animated||bounded)count++;
-            if(n.transform && (n.scale!=goal || n.offset!=shift)){
+            if(animate(n,e,goal,frameTime))count++;
+            if(n.transform && (n.scale!=goal.scale || n.offset!=goal.shift)){
                 iconPending=true;
-                if(inside)settled=false;
             }
         }catch(...){item->release();}
         // [PRISM-TRACE] diagnostic-only geometry timeline for the click
         // stretch/overlap investigation. Never compiled into a release.
+        motion.finishFrame(now,geometryMoving || iconPending);
+        // Distant cached buttons may still contain intermediate native positions.
+        if(tracking && !motion.trackUntil)++geometryRevision;
+        motion.settled=inside && !tracking && !iconPending && !sample.phase;
         bool fastNow=sample.phase || desktopPending || iconPending || tracking
             ;
         schedule(h,fastNow,!fastNow && hasVisuals(h));
@@ -10615,6 +10699,10 @@ LRESULT CALLBACK TaskbarSurfaceSubclassProc(HWND hWnd,
     if (uMsg == WM_TIMER && wParam == prism::timerId()) {
         prism::tick(hWnd);
         return 0;
+    }
+    if (uMsg == WM_SETTINGCHANGE) {
+        prism::motionSettingsDirty = true;
+        prism::requestFrame(hWnd);
     }
     switch (uMsg) {
         case WM_PAINT:
@@ -12273,12 +12361,8 @@ std::optional<bool> IsOsFeatureEnabled(UINT32 featureId) {
 
 void ProcessAllStylesFromSettings() {
 using namespace prism;
-    peak=std::clamp(Wh_GetIntSetting(L"Motion.Magnify"),100,150);
-    radius=std::clamp(Wh_GetIntSetting(L"Motion.Radius"),40,220);
     debug=Wh_GetIntSetting(L"Advanced.Diagnostics")!=0;
-    BOOL animations=TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
-    enabled=animations!=FALSE && Wh_GetIntSetting(L"Motion.Animation")!=0;
+    if(!quickSettings::shellHost)refreshMotion();
     plates=Wh_GetIntSetting(L"Layout.AppBackground")!=0;
     // All raw optical values go through the generated Material policy. With
     // the default custom recipe the numbers are exactly the 0.5.x clamps.
@@ -13644,8 +13728,7 @@ void RefreshShellPositions() {
 }
 
 bool ExplorerStyleChanged(ExplorerScene const& a, ExplorerScene const& b) {
-    return a.animation != b.animation || a.magnify != b.magnify ||
-           a.radius != b.radius || a.appBackground != b.appBackground ||
+    return a.appBackground != b.appBackground ||
            a.singleLine != b.singleLine || a.gridIcon != b.gridIcon ||
            a.glassAlpha != b.glassAlpha || a.blur != b.blur ||
            a.corner != b.corner || a.refraction != b.refraction ||
@@ -13867,6 +13950,16 @@ void Wh_ModSettingsChanged() {
     if (prismMod::ExplorerStyleChanged(previous, next)) {
         prismMod::RebuildExplorer();
         return;
+    }
+    // Motion settings never require rebuilding glass, anchors or native layouts.
+    if (previous.animation != next.animation || previous.magnify != next.magnify ||
+        previous.radius != next.radius) {
+        if (auto taskbar = GetTaskbarUiWnd()) {
+            RunFromWindowThread(taskbar, [](PVOID) {
+                prism::motionSettingsDirty = true;
+                for (auto h : g_taskbarSurfaceSubclassedWindows) prism::requestFrame(h);
+            }, nullptr);
+        }
     }
     if (previous.quickSettings != next.quickSettings ||
         previous.measureOnly != next.measureOnly) {

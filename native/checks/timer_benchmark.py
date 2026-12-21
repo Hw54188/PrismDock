@@ -16,11 +16,15 @@ for path in [*(Path(name) for name in sys.argv[1:]), native / "motion.inc"]:
     motion = path.read_text("utf8")
     start = "void requestFrame(" if "void requestFrame(" in motion else "LRESULT CALLBACK mouseWakeProc("
     wake = motion[motion.index(start):motion.index("void ensureMouseWakeHook(")]
+    if "struct HostMotion" in motion:
+        wake = motion[motion.index("struct HostMotion"):motion.index("thread_local bool recorded")] + wake
     code = r"""
 #include <windows.h>
 #include <chrono>
 #include <cstdio>
 #include <unordered_set>
+#include <unordered_map>
+bool enabled=true;
 std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows,fastTimerHosts;
 UINT_PTR timerId(){return 1;}
 int motionWakes=0,motionButtons=0;

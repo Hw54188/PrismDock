@@ -18,6 +18,7 @@ manifest = b"""<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersio
 
 code = r"""
 #include <windows.h>
+#include <windows.ui.xaml.hosting.desktopwindowxamlsource.h>
 #undef GetCurrentTime
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -66,6 +67,13 @@ int main() try {
     auto panel=host.Content().as<Controls::Grid>();
     host.Width(35);
     host.Height(48);
+    HWND hidden=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,35,48,nullptr,nullptr,GetModuleHandle(nullptr),nullptr);
+    assert(hidden);
+    auto source=island.as<IDesktopWindowXamlSourceNative>();
+    winrt::check_hresult(source->AttachToWindow(hidden));
+    HWND child;
+    winrt::check_hresult(source->get_WindowHandle(&child));
+    SetWindowPos(child,nullptr,0,0,35,48,SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
     island.Content(host);
     auto bg=panel.FindName(L"BackgroundBorder").as<Controls::Border>();
     auto presenter=panel.FindName(L"ContentPresenter").as<FrameworkElement>();
@@ -140,7 +148,7 @@ int main() try {
     bg.RenderTransform(hover);
     assert(align.spin && !align.spin->open && !align.spin->story);
     // Advance the actual storyboard before draining the dispatcher. The
-    // headless desktop source has no window and becomes 0x0 on dispatch.
+    // private island receives the native visual tree on dispatch.
     align.spin->turn(1);
     auto story=align.spin->story;
     assert(story && align.spin->open);
@@ -223,7 +231,31 @@ int main() try {
     state(L"Normal");
     assert(!align.spin->open);
     align.restore(glyph);
+    // Exercise a live visual tree with late state groups, then interrupt a turn.
+    auto groups=VisualStateManager::GetVisualStateGroups(panel);
+    auto saved=groups.GetAt(0);
+    groups.RemoveAt(0);
+    host.UpdateLayout();
+    layout(35,6);
+    assert(bg.ActualWidth()==30);
+    align.update(glyph);
+    auto initial=align.icon;
+    assert(initial && !align.spin);
+    groups.Append(saved);
+    align.update(glyph);
+    assert(align.icon==initial && align.spin);
+    align.spin->turn(1);
+    assert(std::abs(seek(80)-45)<.01);
+    auto active=align.spin->story;
+    align.update(glyph);
+    assert(align.spin->story==active);
+    align.setMotion(false);
+    assert(!align.spin && align.icon==initial);
+    align.setMotion(true);
+    assert(align.spin && !align.spin->story);
+    align.restore(glyph);
     island.Close();
+    DestroyWindow(hidden);
     puts("PASS: repeated drops, native arrow and external transform ownership");
     return 0;
 } catch(winrt::hresult_error const& err){
@@ -238,7 +270,7 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_text(code, "utf8")
     subprocess.run([str(compiler), "-std=c++23", "-target", "x86_64-w64-mingw32",
                     "-static", "-I", str(native), str(source), "-o", str(exe),
-                    "-lwindowsapp", "-lole32"], check=True)
+                    "-lwindowsapp", "-lole32", "-luser32"], check=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.BeginUpdateResourceW.restype = wintypes.HANDLE
     handle = wintypes.HANDLE(kernel.BeginUpdateResourceW(str(exe), False))
