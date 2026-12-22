@@ -4,7 +4,7 @@
 // @name:zh-CN      棱镜 Dock
 // @description     Prism glass for the Windows 11 taskbar, Start menu and Quick Settings in one Windhawk mod
 // @description:zh-CN 一体式棱镜玻璃：任务栏 Dock、开始菜单与快速设置统一由一个 Windhawk 模块控制
-// @version         0.6.6
+// @version         0.6.7
 // @author          Prism Dock local project
 // @include         explorer.exe
 // @include         ShellHost.exe
@@ -9790,6 +9790,9 @@ inline void smoothMotion(double& x,double& v,double goal,double dt,double omega,
     v=(v-omega*k*dt)*decay;
     if(std::abs(x-goal)<eps && std::abs(v)<eps*omega){x=goal;v=0;}
 }
+inline double taskbarX(long screenX,long origin,double dpi){
+    return (screenX-origin)/dpi;
+}
 struct IconTarget {
     static constexpr double clearance=2.; // DIP on each side of the image.
     double scale=1, shift=0, slotWidth=0, slotCenter=0;
@@ -9806,6 +9809,10 @@ struct IconTarget {
         const double slack=std::max(0.,slotWidth-zoom*width)*.5;
         return std::clamp(dx,slotCenter-slack,slotCenter+slack);
     }
+    void fitTarget(double width){
+        scale=std::min(scale,slotWidth/width);
+        shift=safeShift(width,scale,shift);
+    }
     void avoidTray(double right,double trayLeft,double boxWidth,double iconWidth){
         if(right+2*clearance<=trayLeft)return;
         const double overlap=std::max(0.,right-trayLeft);
@@ -9813,9 +9820,25 @@ struct IconTarget {
         const double room=std::max(iconWidth,boxWidth-2*clearance)-overlap;
         // Slide the last sliver left instead of snapping back to full size.
         slotWidth=std::max(room,4.);
-        scale=std::min(scale,slotWidth/iconWidth);
         slotCenter=(room-slotWidth-overlap)*.5;
-        shift=safeShift(iconWidth,scale,shift);
+        fitTarget(iconWidth);
+    }
+    // Preserve the smallest displacement required by the tray at 1x.
+    double restCenter(double width) const {
+        return slotWidth?safeShift(width,1,0):0;
+    }
+    void limitGrowth(double width,double extra){
+        if(slotWidth && slotWidth<=width)return;
+        const double half=width*.5+extra;
+        const double center=restCenter(width);
+        double left=center-half,right=center+half;
+        if(slotWidth){
+            left=std::max(left,slotCenter-slotWidth*.5);
+            right=std::min(right,slotCenter+slotWidth*.5);
+        }
+        slotWidth=std::max(width,right-left);
+        slotCenter=(left+right)*.5;
+        fitTarget(width);
     }
     void constrain(double width,double& zoom,double& dx,double& zoomSpeed,double& speed) const {
         if(!slotWidth)return;
@@ -9825,6 +9848,49 @@ struct IconTarget {
         if(dx!=safe){dx=safe;speed=0;}
     }
 };
+struct IconSlot {
+    void* root;
+    void* button;
+    double center,width;
+    IconTarget goal;
+    double sweep=0;
+};
+template<class Icons>
+void separateIcons(Icons& icons){
+    std::sort(icons.begin(),icons.end(),[](const IconSlot& a,const IconSlot& b){
+        if(a.root!=b.root)return std::less<void*>{}(a.root,b.root);
+        if(a.center!=b.center)return a.center<b.center;
+        return std::less<void*>{}(a.button,b.button);
+    });
+    // Multiple image layers in one button share the widest footprint.
+    size_t previous=0;
+    double previousRight=0,previousNeed=0;
+    for(size_t first=0;first<icons.size();){
+        auto& a=icons[first];
+        size_t end=first;
+        double left=a.center,right=a.center,need=0;
+        while(end<icons.size() && icons[end].root==a.root && icons[end].button==a.button){
+            auto& b=icons[end++];
+            double center=b.center+b.goal.restCenter(b.width);
+            left=std::min(left,center-b.width*.5-b.sweep);
+            right=std::max(right,center+b.width*.5);
+            need=std::max(need,(b.goal.scale-1)*b.width*.5+std::abs(b.goal.shift));
+        }
+        if(first && icons[previous].root==a.root){
+            const double gap=std::max(0.,left-previousRight);
+            // Split a contested gap equally, lending unused space to the other side.
+            double share=gap*.5;
+            if(previousNeed>share && need<share)share=std::min(previousNeed,gap-need);
+            else if(need>share && previousNeed<share)share=std::max(previousNeed,gap-need);
+            for(size_t i=previous;i<end;++i)
+                icons[i].goal.limitGrowth(icons[i].width,i<first?share:gap-share);
+        }
+        previousRight=right;
+        previousNeed=need;
+        previous=first;
+        first=end;
+    }
+}
 struct Node {
     winrt::weak_ref<F> weak;
     std::wstring kind;
@@ -9842,6 +9908,8 @@ struct Node {
     winrt::weak_ref<XamlRoot> cachedRoot;
     uint64_t boxRevision=0;
     Rect cachedBox{};
+    winrt::weak_ref<F> button;
+    bool removed=false,exiting=false;
     bool boxValid=false;
     FrameworkElement::LayoutUpdated_revoker layoutRevoker{};
     FrameworkElement::SizeChanged_revoker sizeRevoker{};
@@ -9877,7 +9945,13 @@ bool isDockRoot(XamlRoot const& root) {
     return false;
 }
 bool belongsToHost(Node& n,XamlRoot const& root,HWND h){
-    if(!n.cachedIsland || !IsWindow(n.cachedIsland) || n.cachedRoot.get()!=root){
+    if(n.cachedRoot.get()!=root){
+        n.boxValid=false;
+        if(n.transform)n.release();
+        n.cachedIsland=nullptr;
+    }
+    if(!n.cachedIsland || !IsWindow(n.cachedIsland)){
+        n.boxValid=false;
         n.cachedIsland=ResolveClickThroughIslandHwnd(root);
         n.cachedRoot=winrt::make_weak(root);
     }
@@ -10100,10 +10174,15 @@ void inspect(F const& e,int depth,Probe& p,bool chevron=false) {
         if(child)inspect(child.try_as<F>(),depth+1,p,chevron);
     }
 }
+void tick(HWND h) noexcept;
+void forget(ElementId id) noexcept;
 void observe(ElementId id, F const& e) noexcept {
     if(prismConfig::host != prismConfig::Host::Explorer) return;
     try {
-        if(nodes.contains(id)) return;
+        if(auto i=nodes.find(id);i!=nodes.end()){
+            if(i->second->weak.get()==e)return;
+            forget(id);
+        }
         auto cls=winrt::get_class_name(e);
         std::wstring kind;
         Controls::Grid chevronGrid{nullptr};
@@ -10181,16 +10260,21 @@ void observe(ElementId id, F const& e) noexcept {
                         if(!root)return;
                         for(auto h:g_taskbarSurfaceSubclassedWindows){
                             if(!belongsToHost(*node,root,h))continue;
-                            if(enabled && before>0)
+                            if(enabled && before>0){
                                 hostMotion[h].beginReflow(GetTickCount64());
+                                // The shell can move a departing button across the tray
+                                // before the next WM_TIMER is delivered.
+                                tick(h);
+                            }
                             requestFrame(h);
                             break;
                         }
                     }catch(...){}
                 });
         }
-        if(n->kind==L"image")try{
-            if(auto b=buttonFor(e))n->layoutRevoker=b.LayoutUpdated(winrt::auto_revoke,
+        // LayoutUpdated covers the whole XAML tree, once per surface.
+        if(n->kind==L"surface")try{
+            n->layoutRevoker=e.LayoutUpdated(winrt::auto_revoke,
                 [](auto&&,auto&&){++geometryRevision;});
         }catch(...){}
     }catch(...){}
@@ -10199,7 +10283,10 @@ void forget(ElementId id) noexcept {
     auto i=nodes.find(id); if(i==nodes.end())return;
     bool anchor=i->second->kind==L"quickSettings";
     if(debug && i->second->kind==L"preview")Wh_SetStringValue(L"PreviewGeometry",L"Removed");
-    auto n=i->second;nodes.erase(i);n->release();
+    auto n=i->second;
+    nodes.erase(i);
+    n->removed=true;
+    n->release();
     ++geometryRevision;
     if(anchor)++anchorRevision;
 }
@@ -10562,22 +10649,37 @@ void tick(HWND h) noexcept {
         motion.cursor=pt;
         motion.revision=geometryRevision;
         motion.settled=false;
-        std::vector<std::shared_ptr<Node>> copy;
+        thread_local std::vector<std::shared_ptr<Node>> copy;
+        struct IconFrame : IconSlot {
+            Node* node;
+            F image;
+            double height;
+        };
+        thread_local std::vector<IconFrame> icons;
+        // tick is non-reentrant. Keep capacity but never retain XAML across frames.
+        struct ClearFrame { ~ClearFrame(){icons.clear();copy.clear();} } clearFrame;
         copy.reserve(nodes.size());
-        for(auto& [id,n]:nodes)copy.push_back(n);
+        double activeLeft=std::numeric_limits<double>::infinity(),activeRight=-activeLeft;
+        for(auto& [id,n]:nodes){
+            if(n->transform && n->boxValid){
+                activeLeft=std::min(activeLeft,double(n->cachedBox.X));
+                activeRight=std::max(activeRight,double(n->cachedBox.X+n->cachedBox.Width));
+            }
+            copy.push_back(n);
+        }
         std::wstring layout;
         int count=0;
         bool iconPending=false;
         Probe probe;
         const double dpi=(double)GetDpiForWindow(h)/96.0;
-        const double pointerX=(pt.x-screen.left)/dpi;
-        double trayLeft=0;bool trayKnown=false;
+        const double pointerX=taskbarX(pt.x,screen.left,dpi);
+        double trayLeft=0;bool trayKnown=false;XamlRoot trayRoot{nullptr};
         for(auto const& item:copy)if(item->kind==L"tray")try{
             auto e=item->weak.get();if(!e)continue;
             auto xr=e.XamlRoot();if(!xr||!xr.Content())continue;
             if(!belongsToHost(*item,xr,h) || e.Visibility()!=Visibility::Visible)continue;
             auto box=bounds(e,xr.Content());
-            if(box.Width>0&&box.X>0){trayLeft=box.X;trayKnown=true;break;}
+            if(box.Width>0&&box.X>0){trayLeft=box.X;trayKnown=true;trayRoot=xr;break;}
         }catch(...){}
         bool geometryMoving=motion.trayLeft!=(trayKnown?trayLeft:0.);
         // Layout can also change without a click (IME, tray icons, app launch).
@@ -10585,29 +10687,30 @@ void tick(HWND h) noexcept {
             motion.beginReflow(now);
             tracking=true;
         }
+        const double oldTray=motion.trayLeft;
         motion.trayLeft=trayKnown?trayLeft:0.;
-        const double trayDistance=trayKnown?trayLeft-pointerX:std::numeric_limits<double>::infinity();
-        const bool magnify=inside && peak>100 && trayDistance>0;
+        const bool magnify=inside && peak>100 && (!trayKnown || pointerX<trayLeft);
         for(auto const& item:copy)try{
             auto& n=*item;
             const bool image=n.kind==L"image";
             if(!report && !image && n.kind!=L"glare" && !(debug && n.kind==L"preview"))continue;
             // Do the cheap distance checks before resolving the XAML element.
             bool reuseBox=false;
-            const bool idleImage=image && !n.transform && !magnify && !tracking;
-            if(idleImage && !report)continue;
+            const bool idleImage=image && !n.transform && !magnify && !tracking && activeLeft>activeRight;
+            if(n.removed || (idleImage && !report))continue;
             if(image && n.boxValid && n.boxRevision==geometryRevision){
                 const auto& box=n.cachedBox;
                 const double center=box.X+box.Width*.5;
                 const bool nearPointer=magnify && std::abs(pointerX-center)<radius+box.Width;
                 const bool nearTray=trayKnown && box.X+box.Width>=trayLeft-(tracking?box.Width:2*IconTarget::clearance);
-                if(!report && !n.transform && !nearPointer && !nearTray)continue;
-                reuseBox=!nearTray && !(tracking && (nearPointer || n.transform));
+                const bool nearSpring=box.X<=activeRight && box.X+box.Width>=activeLeft;
+                if(!report && !n.transform && !nearPointer && !nearTray && !nearSpring)continue;
+                reuseBox=!tracking && !nearTray;
             }
             auto e=n.weak.get();
-            if(!e){n.release();continue;}
-            auto xr=e.XamlRoot();if(!xr){n.release();continue;}
-            auto content=xr.Content();if(!content)continue;
+            auto xr=e?e.XamlRoot():nullptr;
+            auto content=xr?xr.Content():nullptr;
+            if(!content){n.boxValid=false;n.release();continue;}
             if(!belongsToHost(n,xr,h))continue;
             if(n.kind==L"preview"){
                 if(debug)try{
@@ -10680,36 +10783,70 @@ void tick(HWND h) noexcept {
             }
             if(idleImage)continue;
             IconTarget goal;
+            Rect box{};
+            bool haveBox=false;
             const double width=e.ActualWidth(),height=e.ActualHeight();
+            double sweep=0;
+            F button{nullptr};
             if(enabled && height>8 && width>8 && e.Visibility()==Visibility::Visible){
-                Rect box{};
-                bool haveBox=false;
-                if(reuseBox){
+                auto cached=n.button.get();
+                button=n.boxValid && n.boxRevision==geometryRevision && cached?cached:buttonFor(e);
+                if(button && cached!=button){
+                    n.release();
+                    n.boxValid=false;
+                    n.button=winrt::make_weak(button);
+                }
+                if(button && reuseBox && n.boxValid){
                     box=n.cachedBox;haveBox=true;++geoHits;
                 }
-                else if(auto b=buttonFor(e)){
-                    box=bounds(b,content);
+                else if(button && button.Visibility()==Visibility::Visible && button.XamlRoot()==xr){
+                    box=bounds(button,content);
+                    if(!n.boxValid || n.boxRevision!=geometryRevision){
+                        auto host=V::GetParent(button);
+                        auto repeater=host?host.try_as<muxc::ItemsRepeater>():nullptr;
+                        bool exiting=repeater && repeater.GetElementIndex(button)<0;
+                        if(n.exiting && !exiting)n.release();
+                        n.exiting=exiting;
+                    }
+                    // The old trailing button can move left before its neighbour
+                    // follows. Reserve that displacement for the handoff frame.
+                    if(n.boxValid && oldTray && trayLeft>oldTray && xr==trayRoot &&
+                       n.cachedBox.X+box.Width>=oldTray)
+                        sweep=std::max(0.,double(n.cachedBox.X-box.X));
                     if(tracking && (!n.boxValid || std::abs(box.X-n.cachedBox.X)>.01 ||
                                     box.Width!=n.cachedBox.Width))geometryMoving=true;
                     n.cachedBox=box;n.boxRevision=geometryRevision;n.boxValid=true;haveBox=true;++geoReads;
                 }
-                if(haveBox && box.Width>16 && box.Width<86 && box.Height>12){
-                    if(magnify){
+                haveBox=haveBox && box.Width>16 && box.Width<86 && box.Height>12 && std::isfinite(box.X);
+                if(haveBox){
+                    const bool sameTray=trayKnown && xr==trayRoot;
+                    if(magnify && !n.exiting && (!trayKnown || (sameTray && box.X<trayLeft))){
                         double delta=pointerX-(box.X+box.Width/2);
+                        double trayDistance=sameTray?trayLeft-pointerX:std::numeric_limits<double>::infinity();
                         double wave=IconTarget::wave(delta,radius,trayDistance,(box.Width-width)*.5);
                         double cap=std::min({peak*.01,(box.Height-12.)/height,(box.Width-2.)/width});
                         if(plates)cap=std::min(cap,30./std::max(width,height));
                         goal.scale+=std::max(0.,cap-1)*wave;
                         if(!plates)goal.shift=-std::clamp(delta/box.Width,-1.,1.)*wave*2.;
                     }
-                    if(trayKnown)goal.avoidTray(box.X+box.Width,trayLeft,box.Width,width);
+                    if(sameTray)goal.avoidTray(box.X+box.Width,trayLeft,box.Width,width);
                 }
             }
-            if(animate(n,e,goal,frameTime,width,height))count++;
-            if(n.transform && (n.scale!=goal.scale || n.offset!=goal.shift)){
-                iconPending=true;
+            if(!haveBox){
+                n.boxValid=false;
+                if(n.transform)n.release();
+                continue;
             }
-        }catch(...){item->release();}
+            icons.push_back({{winrt::get_abi(xr),winrt::get_abi(button),box.X+box.Width*.5,width,goal,sweep},&n,e,height});
+        }catch(...){item->boxValid=false;item->release();}
+        separateIcons(icons);
+        for(auto& icon:icons)try{
+            auto& n=*icon.node;
+            if(n.removed)continue;
+            const auto& goal=icon.goal;
+            if(animate(n,icon.image,goal,frameTime,icon.width,icon.height))count++;
+            if(n.transform && (n.scale!=goal.scale || n.offset!=goal.shift))iconPending=true;
+        }catch(...){icon.node->release();}
         // [PRISM-TRACE] diagnostic-only geometry timeline for the click
         // stretch/overlap investigation. Never compiled into a release.
         motion.finishFrame(now,geometryMoving);

@@ -6,8 +6,64 @@ func=src[src.index('inline void smoothMotion'):src.index('struct Node')]
 with tempfile.TemporaryDirectory() as tmp:
     file=Path(tmp)/'motion-test.cpp'
     out=file.with_suffix('.exe')
-    file.write_text('#include <algorithm>\n#include <cmath>\n#include <cassert>\n#include <cstdio>\n'+func+r"""
+    file.write_text('#include <algorithm>\n#include <functional>\n#include <vector>\n#include <cmath>\n#include <cassert>\n#include <cstdio>\n'+func+r"""
 int main(){
+    // The pink and cyan buttons briefly sit only 21.57 DIP apart on launch.
+    // A returning spring can be much larger than its new goal.
+    for(double dt:{.008,.016,.032,.12}){
+        double a=1.35,b=1.5,x=.8,y=-.5,va=1,vb=2,vx=3,vy=-1;
+        for(int i=0;i<160;++i){
+            double distance=i<10?21.57:i<25?28.:44.;
+            IconTarget left,right;
+            if(i<40){
+                left.scale=i%2?1.5:1.35;
+                right.scale=i%2?1.35:1.5;
+                left.shift=i%2?1.:-1.;
+                right.shift=-left.shift;
+            }
+            if(i>=15 && i<32)right.avoidTray(44,40,44,24);
+            std::vector<IconSlot> icons{{nullptr,&b,distance,24,right},{nullptr,&a,0,24,left}};
+            separateIcons(icons);
+            left=icons[0].goal;
+            right=icons[1].goal;
+            assert((left.scale+right.scale)*12+left.shift-right.shift<=std::max(distance,24.)+1e-8);
+            smoothMotion(a,va,left.scale,dt,34.,.0008);
+            smoothMotion(b,vb,right.scale,dt,34.,.0008);
+            smoothMotion(x,vx,left.shift,dt,29.,.015);
+            smoothMotion(y,vy,right.shift,dt,29.,.015);
+            left.constrain(24,a,x,va,vx);
+            right.constrain(24,b,y,vb,vy);
+            assert((a+b)*12+x-y<=std::max(distance,24.)+1e-8);
+            assert(a>=1 && b>=1);
+        }
+        assert(a==1 && b==1 && x==0 && y==0 && va==0 && vb==0 && vx==0 && vy==0);
+    }
+    // Image layers, a different root at the same coordinate and a squeezed middle button.
+    int a,b,c,other;
+    std::vector<IconSlot> icons{{nullptr,&c,56,24,{1.5}},{nullptr,&b,28,24,{1.5}},
+        {&other,&a,28,24,{1.5}},{nullptr,&a,0,24,{1.5}},{nullptr,&a,0,24,{1.5}}};
+    separateIcons(icons);
+    for(auto& icon:icons)assert(icon.goal.scale==(icon.root?1.5:28./24));
+    // One spring can use all the free space. The old trailing button can
+    // also move a half-button ahead of its neighbour on the first frame.
+    for(double sweep:{0.,22.}){
+        std::vector<IconSlot> pair{{nullptr,&a,0,24,{1.5}},{nullptr,&b,30,24,{},sweep}};
+        separateIcons(pair);
+        assert(pair[0].goal.scale==(sweep?1.:1.5));
+    }
+    for(double dpi:{1.,1.25,2.}){
+        long origin=-1920,px=origin+long(32*dpi);
+        assert(taskbarX(px,origin,dpi)==32);
+        for(double overlap:{0.,4.,8.,9.,14.,44.}){
+            std::vector<IconSlot> pair{{nullptr,&a,0,24,{1.5,1}},{nullptr,&b,taskbarX(px,origin,dpi),24,{1.5,-1}}};
+            pair.back().goal.avoidTray(44,44-overlap,44,24);
+            separateIcons(pair);
+            auto& l=pair.front().goal;
+            auto& r=pair.back().goal;
+            assert(22+r.shift+12*r.scale<=42-overlap+1e-8);
+            if(overlap<=14)assert(l.shift+12*l.scale<=32+r.shift-12*r.scale+1e-8);
+        }
+    }
     // Hover fades across the last button's padding. A pointer over the
     // chevron must not drive the last app even at the largest radius.
     for(double radius:{40.,80.,220.}){

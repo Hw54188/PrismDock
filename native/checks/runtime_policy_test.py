@@ -20,6 +20,7 @@ code = r"""
 #include <cstdio>
 #include <list>
 #include <map>
+#include <memory>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -55,6 +56,57 @@ bool monitorInfo(MONITORINFO* m){
 code += section("motion.inc", "struct HostMotion", "thread_local bool recorded")
 code += section("motion.inc", "void requestFrame(", "void ensureMouseWakeHook(")
 code += section("motion.inc", "bool needsGuard(", "struct AnchorCache")
+code += r"""
+namespace lifecycle {
+struct UIElement {
+    void** value;
+    explicit operator bool() const {return value;}
+    void* RenderTransform(){return *value;}
+    void RenderTransform(void* t){*value=t;}
+    static int RenderTransformProperty(){return 1;}
+    void ClearValue(int){*value=nullptr;}
+};
+struct Node {
+    struct Weak { UIElement element; UIElement get(){return element;} } weak;
+    void *transform=nullptr,*previous=nullptr;
+    double scale=1,offset=0,zoomSpeed=0,offsetSpeed=0,writtenScale=1,writtenOffset=0;
+    bool unset=true,removed=false;
+    int stamp=0;
+    std::wstring kind=L"image";
+    struct Revoker {void revoke(){}} layoutRevoker;
+    struct Chevron {void restore(UIElement){}};
+    std::unique_ptr<Chevron> chevron;
+"""
+code += section("motion.inc", "void release() noexcept", "thread_local std::unordered_map<ElementId")
+code += r"""
+using ElementId=int;
+std::map<int,std::shared_ptr<Node>> nodes;
+int anchorRevision=0;
+void Wh_SetStringValue(PCWSTR,PCWSTR){}
+"""
+code += section("motion.inc", "void forget(ElementId id) noexcept {", "bool animationsEnabled()")
+code += r"""
+void checkRemoval(){
+    int mine,external;
+    for(bool replaced:{false,true}){
+        void* value=replaced?&external:&mine;
+        auto old=nodes[1]=std::make_shared<Node>();
+        old->weak.element={&value};
+        old->transform=&mine;
+        old->scale=1.35; old->offset=-2; old->zoomSpeed=4; old->offsetSpeed=-3;
+        auto before=geometryRevision;
+        forget(1);
+        assert(nodes.empty() && old->removed && geometryRevision>before);
+        assert(value==(replaced?&external:nullptr));
+        assert(!old->transform && old->scale==1 && !old->offset && !old->zoomSpeed && !old->offsetSpeed);
+        auto fresh=nodes[1]=std::make_shared<Node>();
+        old->release();
+        assert(!fresh->removed && fresh->scale==1 && !fresh->transform);
+        forget(1);
+    }
+}
+}
+"""
 code += """
 int passes=0;
 void stationary(HWND h,bool desktopPending){
@@ -62,7 +114,7 @@ void stationary(HWND h,bool desktopPending){
     bool inside=true, report=false;
     auto& motion=hostMotion[h];
 """
-code += section("motion.inc", "bool tracking=motion.trackUntil", "std::vector<std::shared_ptr<Node>> copy")
+code += section("motion.inc", "bool tracking=motion.trackUntil", "thread_local std::vector<std::shared_ptr<Node>> copy")
 code += """
     motion.settled=!tracking;
     ++passes;
@@ -203,6 +255,7 @@ void checkWatcher(){
 """
 code += r"""
 int main(){
+    lifecycle::checkRemoval();
     checkWatcher();
     g_taskbarSurfaceSubclassedWindows.insert(bar);
     for(now=0;now<100;++now)mouseWakeProc(0,WM_MOUSEMOVE,0);

@@ -5,7 +5,7 @@
 Prism Dock is a single [Windhawk](https://windhawk.net/) mod that brings prism-style glass to the Windows 11 taskbar, Start menu, and Quick Settings. Each surface can be toggled independently, and Windows keeps its native buttons, menus, and click targets. Right-click the empty taskbar space on either side of the centered glass to open the native menu with Task Manager and Taskbar settings.
 
 > [!IMPORTANT]
-> **Compatibility:** Prism Dock 0.6.6 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
+> **Compatibility:** Prism Dock 0.6.7 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
 
 [Full source](native/prism-dock.wh.cpp) · [Download current single-file source](https://raw.githubusercontent.com/Hw54188/PrismDock/main/native/prism-dock.wh.cpp) · [Report an issue](https://github.com/Hw54188/PrismDock/issues)
 
@@ -64,13 +64,13 @@ python native/checks/timer_benchmark.py
 
 `timer_benchmark.py` simulates 250 Hz mouse movement for up to 120 ms in a message-only window and measures time to the first `WM_TIMER`. Pass a trusted older `motion.inc` path to compare versions. Each version runs 51 trials without moving the desktop pointer. Results depend on system scheduling and do not measure frame rate or on-screen latency.
 
-Changing hover animation, magnification or radius updates the existing taskbar in place. After a click, the Dock tracks native button and tray positions until they settle for several frames, for up to one second. Magnification fades as the pointer reaches the system tray. During a resize, icons keep their natural positions whenever they fit and move only as far as needed to clear the tray. Windows can still resize the bar when apps or tray contents change.
+Changing hover animation, magnification or radius updates the existing taskbar in place. After a click, the Dock tracks native button and tray positions until they settle for several frames, for up to one second. Magnification fades as the pointer reaches the system tray. During a resize, adjacent icons share the available gap while enlarging and returning to rest. The tray boundary is checked as soon as the bar changes width. Native buttons can still briefly touch during rearrangement. Windows can still resize the bar when apps or tray contents change.
 
 The Windhawk entry points and per-process update logic live in [mod.inc](native/mod.inc); [config.inc](native/config.inc) defines which settings each host reads. The taskbar combines [layout](native/style.inc), [animation](native/motion.inc), and [refraction](native/lens.inc). [Quick Settings](native/quick-settings.inc) handles panel positioning, while the [Start menu](native/start/start.inc) uses its own [lens algorithm](native/start/lens.inc).
 
 ## License and credits
 
-Prism Dock is released under the [GNU GPL v3.0](LICENSE), identified as `GPL-3.0-only`. Prism Dock 0.6.6 (2026-12-21) modifies the original window integration, XAML styling, and brush logic, and adds Dock layout, hover animation, glass refraction, Quick Settings positioning, unified settings, and English and Simplified Chinese localization.
+Prism Dock is released under the [GNU GPL v3.0](LICENSE), identified as `GPL-3.0-only`. Prism Dock 0.6.7 (2026-12-22) modifies the original window integration, XAML styling, and brush logic, and adds Dock layout, hover animation, glass refraction, Quick Settings positioning, unified settings, and English and Simplified Chinese localization.
 
 - m417z's [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) and [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler) provide the upstream foundation. This repository retains pinned copies of both versions and their original attribution.
 - XAML observation and brush implementation are derived from [TranslucentTB ExplorerTAP](https://github.com/TranslucentTB/TranslucentTB/tree/release/ExplorerTAP).
