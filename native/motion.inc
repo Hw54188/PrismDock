@@ -33,6 +33,9 @@ inline double taskbarX(long screenX,long origin,double dpi){
 struct IconTarget {
     static constexpr double clearance=2.; // DIP on each side of the image.
     double scale=1, shift=0, slotWidth=0, slotCenter=0;
+    static bool canHover(bool exiting,bool trayKnown,bool sameRoot,double x,double trayLeft){
+        return !exiting && (!trayKnown || (sameRoot && x<trayLeft));
+    }
     static double wave(double delta,double radius,double trayDistance,double padding){
         const double t=std::abs(delta)/radius;
         if(t>=1 || trayDistance<=0)return 0;
@@ -91,6 +94,11 @@ struct IconSlot {
     double center,width;
     IconTarget goal;
     double sweep=0;
+    double scale=1,offset=0;
+    double spaceNeeded() const {
+        return std::max((scale-1)*width*.5+std::abs(offset),
+                        (goal.scale-1)*width*.5+std::abs(goal.shift));
+    }
 };
 template<class Icons>
 void separateIcons(Icons& icons){
@@ -111,7 +119,7 @@ void separateIcons(Icons& icons){
             double center=b.center+b.goal.restCenter(b.width);
             left=std::min(left,center-b.width*.5-b.sweep);
             right=std::max(right,center+b.width*.5);
-            need=std::max(need,(b.goal.scale-1)*b.width*.5+std::abs(b.goal.shift));
+            need=std::max(need,b.spaceNeeded());
         }
         if(first && icons[previous].root==a.root){
             const double gap=std::max(0.,left-previousRight);
@@ -849,7 +857,7 @@ bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost,FrameTime now){
             auto box=bounds(grid,xr.Content());
             double dpi=GetDpiForWindow(h)/96.;
             if(dpi<=0)continue;
-            next=desktopState(box,(pt.x-screen.left)/dpi,(pt.y-screen.top)/dpi,false);
+            next=desktopState(box,taskbarX(pt.x,screen.left,dpi),(pt.y-screen.top)/dpi,false);
             if(next){
                 if(GetAncestor(WindowFromPoint(pt),GA_ROOT)!=h)next=0;
                 else if(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON)?VK_RBUTTON:VK_LBUTTON)&0x8000)next=2;
@@ -1156,7 +1164,7 @@ void tick(HWND h) noexcept {
                 haveBox=haveBox && box.Width>16 && box.Width<86 && box.Height>12 && std::isfinite(box.X);
                 if(haveBox){
                     const bool sameTray=trayKnown && xr==trayRoot;
-                    if(magnify && !n.exiting && (!trayKnown || (sameTray && box.X<trayLeft))){
+                    if(magnify && IconTarget::canHover(n.exiting,trayKnown,sameTray,box.X,trayLeft)){
                         double delta=pointerX-(box.X+box.Width/2);
                         double trayDistance=sameTray?trayLeft-pointerX:std::numeric_limits<double>::infinity();
                         double wave=IconTarget::wave(delta,radius,trayDistance,(box.Width-width)*.5);
@@ -1173,7 +1181,7 @@ void tick(HWND h) noexcept {
                 if(n.transform)n.release();
                 continue;
             }
-            icons.push_back({{winrt::get_abi(xr),winrt::get_abi(button),box.X+box.Width*.5,width,goal,sweep},&n,e,height});
+            icons.push_back({{winrt::get_abi(xr),winrt::get_abi(button),box.X+box.Width*.5,width,goal,sweep,n.scale,n.offset},&n,e,height});
         }catch(...){item->boxValid=false;item->release();}
         separateIcons(icons);
         for(auto& icon:icons)try{

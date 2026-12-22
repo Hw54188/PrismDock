@@ -64,6 +64,21 @@ int main(){
             if(overlap<=14)assert(l.shift+12*l.scale<=32+r.shift-12*r.scale+1e-8);
         }
     }
+    // A returning spring keeps unused room after its target changes to 1x.
+    for(double dt:{.008,.016,.032,.12}){
+        double zoom=1.5,offset=0,v=0,dx=0;
+        std::vector<IconSlot> pair{{nullptr,&a,0,24,{},0,zoom,offset},{nullptr,&b,30,24,{}}};
+        separateIcons(pair);
+        smoothMotion(zoom,v,1,dt,29.,.0008);
+        double freeReturn=zoom;
+        pair.front().goal.constrain(24,zoom,offset,v,dx);
+        if(zoom!=freeReturn){printf("return %.3f clipped to %.3f\n",freeReturn,zoom);return 1;}
+    }
+    for(bool tray:{true,false,true}){
+        assert(!IconTarget::canHover(true,tray,tray,100,144));
+        assert(IconTarget::canHover(false,tray,tray,100,144));
+        assert(IconTarget::canHover(false,tray,tray,144,144)==!tray);
+    }
     // Hover fades across the last button's padding. A pointer over the
     // chevron must not drive the last app even at the largest radius.
     for(double radius:{40.,80.,220.}){
