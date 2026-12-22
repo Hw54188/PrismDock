@@ -21,8 +21,9 @@ def bound(box_x, box_width, goal, shift, tray_left, icon=ICON, clearance=CLEARAN
     right = center + icon * goal * .5 + shift
     if box_x + box_width + 2 * clearance <= tray_left:
         return goal, shift, right, False
-    left_edge = box_x + clearance
-    right_limit = tray_left - clearance
+    padding = min(clearance, (box_width - icon) * .5)
+    left_edge = box_x + padding
+    right_limit = min(tray_left, box_x + box_width) - padding
     left_edge = min(left_edge, right_limit - 4.0)
     goal = min(goal, (right_limit - left_edge) / icon)
     half_width = icon * goal * .5

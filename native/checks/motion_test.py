@@ -25,10 +25,11 @@ int main(){
 
     // Keep the desired position when it fits, even while the native
     // button itself crosses the tray. Avoid only the excess otherwise.
-    for(double overlap:{.01,.68,1.79,4.49,8.,10.,14.}){
+    for(double overlap:{0.,7.999,8.,8.001,10.,14.}){
         IconTarget goal;
         goal.avoidTray(44,44-overlap,44,24);
         assert(goal.scale==1 && std::abs(goal.shift-std::min(0.,8.-overlap))<1e-8);
+        if(overlap<=8.)assert(goal.shift==0);
         double s=1.5,dx=2,v=1,vx=1;
         goal.constrain(24,s,dx,v,vx);
         assert(22+12*s+dx<=42-overlap+1e-8);
@@ -40,6 +41,13 @@ int main(){
     IconTarget narrow{1.5,1.};
     narrow.avoidTray(34,34,34,24);
     assert(narrow.scale==1.25 && narrow.shift==0);
+    for(double gap:{0.,.5,2.,4.}){
+        IconTarget rest;
+        rest.avoidTray(34,34+gap,34,32);
+        double s=1,dx=0,v=0,vx=0;
+        rest.constrain(32,s,dx,v,vx);
+        assert(rest.scale==1 && rest.shift==0 && s==1 && dx==0);
+    }
     // Reflow reverses while the pointer enters the tray and then leaves it.
     for(double dt:{.008,.016,.032}){
         double s=1.35,dx=.55,v=0,vx=0;

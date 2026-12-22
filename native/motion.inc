@@ -28,7 +28,8 @@ inline void smoothMotion(double& x,double& v,double goal,double dt,double omega,
     if(std::abs(x-goal)<eps && std::abs(v)<eps*omega){x=goal;v=0;}
 }
 struct IconTarget {
-    double scale=1, shift=0, available=0, slotCenter=0;
+    static constexpr double clearance=2.; // DIP on each side of the image.
+    double scale=1, shift=0, slotWidth=0, slotCenter=0;
     static double wave(double delta,double radius,double trayDistance,double padding){
         const double t=std::abs(delta)/radius;
         if(t>=1 || trayDistance<=0)return 0;
@@ -39,22 +40,23 @@ struct IconTarget {
         return influence*u*u*(3-2*u);
     }
     double safeShift(double width,double zoom,double dx) const {
-        const double slack=(available-zoom)*width*.5;
+        const double slack=std::max(0.,slotWidth-zoom*width)*.5;
         return std::clamp(dx,slotCenter-slack,slotCenter+slack);
     }
     void avoidTray(double right,double trayLeft,double boxWidth,double iconWidth){
-        if(right+4<=trayLeft)return;
-        const double overlap=right-trayLeft;
-        const double room=boxWidth-overlap-4.; // 2 DIP on either side.
+        if(right+2*clearance<=trayLeft)return;
+        const double overlap=std::max(0.,right-trayLeft);
+        // A narrow native button must still settle at 1x with zero offset.
+        const double room=std::max(iconWidth,boxWidth-2*clearance)-overlap;
         // Slide the last sliver left instead of snapping back to full size.
-        const double visible=std::max(room,4.);
-        available=visible/iconWidth;
-        scale=std::min(scale,available);
-        slotCenter=(room-visible-overlap)*.5;
+        slotWidth=std::max(room,4.);
+        scale=std::min(scale,slotWidth/iconWidth);
+        slotCenter=(room-slotWidth-overlap)*.5;
         shift=safeShift(iconWidth,scale,shift);
     }
     void constrain(double width,double& zoom,double& dx,double& zoomSpeed,double& speed) const {
-        if(!available)return;
+        if(!slotWidth)return;
+        const double available=slotWidth/width;
         if(zoom>available){zoom=available;zoomSpeed=0;}
         const double safe=safeShift(width,zoom,dx);
         if(dx!=safe){dx=safe;speed=0;}
@@ -687,7 +689,7 @@ bool animate(Node& n,F const& e,const IconTarget& goal,FrameTime now,double widt
     const double target=goal.scale,shift=goal.shift;
     if(!n.transform){
         if(target>=1 && target<=1.001 && std::abs(shift)<.05 &&
-           (!goal.available || goal.safeShift(width,1,0)==0))return false;
+           (!goal.slotWidth || goal.safeShift(width,1,0)==0))return false;
         // Only take over a default or identity matrix. Do not touch a binding
         // or a transform authored by the shell or another mod.
         auto prop=UIElement::RenderTransformProperty();
@@ -712,7 +714,7 @@ bool animate(Node& n,F const& e,const IconTarget& goal,FrameTime now,double widt
     double omega=target>n.scale?34.:29.;
     smoothMotion(n.scale,n.zoomSpeed,target,dt,omega,.0008);
     smoothMotion(n.offset,n.offsetSpeed,shift,dt,omega,.015);
-    if(goal.available)goal.constrain(width,n.scale,n.offset,n.zoomSpeed,n.offsetSpeed);
+    goal.constrain(width,n.scale,n.offset,n.zoomSpeed,n.offsetSpeed);
     if(n.scale==1 && n.offset==0 && target==1 && shift==0){n.release();return false;}
     if(n.scale!=n.writtenScale){
         n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
@@ -934,7 +936,7 @@ void tick(HWND h) noexcept {
                 const auto& box=n.cachedBox;
                 const double center=box.X+box.Width*.5;
                 const bool nearPointer=magnify && std::abs(pointerX-center)<radius+box.Width;
-                const bool nearTray=trayKnown && box.X+box.Width>=trayLeft-(tracking?box.Width:4.);
+                const bool nearTray=trayKnown && box.X+box.Width>=trayLeft-(tracking?box.Width:2*IconTarget::clearance);
                 if(!report && !n.transform && !nearPointer && !nearTray)continue;
                 reuseBox=!nearTray && !(tracking && (nearPointer || n.transform));
             }
