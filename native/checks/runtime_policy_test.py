@@ -57,6 +57,9 @@ bool monitorInfo(MONITORINFO* m){
 #define GetMonitorInfoW(h,m) monitorInfo(m)
 """
 code += section("motion.inc", "struct HostMotion", "thread_local bool recorded")
+# Exercise followStart's actual deadline before the XAML-dependent work.
+code += section("motion.inc", "bool followStart(", "    if(edge.render)return true;")
+code += "    return true;\n}\n"
 code += section("motion.inc", "void requestFrame(", "void ensureMouseWakeHook(")
 code += section("motion.inc", "bool needsGuard(", "struct AnchorCache")
 code += r"""
@@ -277,11 +280,9 @@ int main(){
     assert(!edge.centered(2560,993,2560) && !edge.centered(993,2560,2560));
     assert(edge.centered(1037,1081,2560));
     edge.resize(1037,1081);
-    assert(!edge.trayOnly(1562,1584) && edge.trayOnly(1562,1540));
     assert(edge.follow(0)==22 && edge.follow(21.9)==21.9);
     assert(edge.follow(4)==4 && edge.follow(0)==0);
     edge.resize(1081,1037);
-    assert(!edge.trayOnly(1584,1562) && edge.trayOnly(1540,1562));
     for(int i=0;i<32;++i)assert(edge.follow(0)==-22);
     assert(edge.follow(-22)==-22 && edge.follow(-12)==-12);
     edge.resize(1037,1081);
@@ -335,6 +336,71 @@ int main(){
         assert(edge.follow(21.8*direction,true,1.5)==22*direction);
         assert(edge.follow(21.7*direction,true,1.5)==(32./1.5)*direction);
         assert(edge.follow(.25*direction,true,1.5)==0);
+    }
+    // Two pending app changes can move the tray back by one slot.
+    // Position reverses, but width is unchanged until the slide starts.
+    for(double sign:{-1.,1.}){
+        edge.stop();
+        edge.resize(1081,1081+44*sign);
+        assert(edge.follow(0)==22*sign);
+        edge.resize(1081+44*sign,1081+88*sign);
+        assert(edge.follow(0)==44*sign);
+        assert(edge.follow(43.94*sign)==43.94*sign);
+    }
+    // A real tray drop changes the bar by 32 DIP. Start stays put
+    // for about 490 ms before sliding 16 DIP in either direction.
+    for(double sign:{-1.,1.}){
+        HostMotion motion;
+        motion.beginReflow(100);
+        motion.edge.until=motion.trackUntil;
+        motion.trayLeft=1540;
+        motion.edge.resize(993,993+32*sign);
+        const bool trayKnown=true;
+        const double trayLeft=motion.trayLeft-16*sign;
+"""
+code += section("motion.inc", "        const double oldTray=motion.trayLeft;", "        const bool magnify=")
+code += r"""
+        assert(motion.trayLeft==trayLeft);
+        for(ULONGLONG t=100;t<=590;t+=10){
+            assert(followStart(bar,motion.edge,{},t));
+            assert(motion.edge.follow(0)==16*sign);
+            motion.finishFrame(t,true);
+            assert(motion.trackUntil);
+        }
+        assert(motion.edge.follow(15.9*sign)==15.9*sign);
+        assert(motion.edge.follow(0,true)==0);
+        // No native slide ever arrives. The existing guard releases the glass.
+        auto surface=std::make_shared<Node>();
+        motion.edge.surface=surface;
+        motion.edge.resize(993,993+32*sign);
+        assert(!followStart(bar,motion.edge,{},motion.trackUntil));
+        assert(surface->released && !motion.edge.waiting && !motion.edge.until);
+    }
+    for(double sign:{-1.,1.}){
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(22*sign,true,1,100);
+        edge.follow(20*sign,true,1,104);
+        assert(edge.follow(16*sign,true,1,108)==6*sign);
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(21.9*sign);
+        edge.follow(21.9*sign,true,1,10000);
+        assert(edge.follow(21.1*sign,true,1,10004)==20*sign);
+    }
+    // A delayed native update can combine several frames. Do not
+    // project that whole distance again, then wait for Start to catch up.
+    for(double sign:{-1.,1.}){
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(16.74*sign,true,1,100);
+        edge.follow(15.66*sign,true,1,104);
+        for(int ms:{109,112,117,122})edge.follow(15.66*sign,true,1,ms);
+        const double resumed=sign*edge.follow(9.26*sign,true,1,127);
+        assert(resumed>=7 && resumed<=9);
+        const double next=sign*edge.follow(8.42*sign,true,1,130);
+        assert(next<=resumed && next>=6);
+        assert(edge.follow(0,true,1,134)==0);
     }
     // followStart samples before it subscribes to Rendering.
     edge.resize(1037,1081);

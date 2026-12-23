@@ -4,7 +4,7 @@
 // @name:zh-CN      棱镜 Dock
 // @description     Prism glass for the Windows 11 taskbar, Start menu and Quick Settings in one Windhawk mod
 // @description:zh-CN 一体式棱镜玻璃：任务栏 Dock、开始菜单与快速设置统一由一个 Windhawk 模块控制
-// @version         0.6.9
+// @version         0.6.10
 // @author          Prism Dock local project
 // @include         explorer.exe
 // @include         ShellHost.exe
@@ -10041,9 +10041,9 @@ thread_local ULONGLONG ready=0, lastReport=0;
 struct HostMotion {
     struct StartEdge {
         double displacement=0,sample=0;
-        double sampleMs=0;
+        double sampleMs=0,previousStep=0;
         ULONGLONG until=0;
-        bool waiting=false;
+        bool waiting=false,repeated=false;
         std::weak_ptr<Node> surface;
         Media::CompositionTarget::Rendering_revoker render{};
         void stop() noexcept {
@@ -10055,20 +10055,21 @@ struct HostMotion {
             // Exclude the initial full-width shell surface and overflow.
             return before>0 && after>0 && before<available && after<available;
         }
-        bool trayOnly(double oldLeft,double newLeft) const {
-            // App growth moves the tray right. Tray growth moves it left.
-            return waiting && oldLeft>0 && newLeft>0 && (newLeft-oldLeft)*displacement<0;
-        }
         void resize(double before,double after){
             // Preserve the previous left edge until the native transition starts.
             displacement+=(after-before)*.5;
             sample=displacement;
-            sampleMs=0;
+            sampleMs=previousStep=0;
+            repeated=false;
             waiting=true;
         }
         double follow(double delta,bool rendering=false,double dpi=1,double nowMs=0){
             if(waiting && displacement && delta==0)return displacement;
-            if(rendering && !waiting && delta==sample)return displacement;
+            if(rendering && !waiting && delta==sample){
+                if(!sampleMs)sampleMs=nowMs;
+                repeated=true;
+                return displacement;
+            }
             const double elapsed=nowMs-sampleMs;
             const double previous=displacement;
             const double previousLead=previous-sample;
@@ -10077,16 +10078,28 @@ struct HostMotion {
             sampleMs=nowMs;
             waiting=false;
             displacement=std::abs(delta)<.05?0:delta;
-            // The native sample and glass submission straddle two presents
-            // at 240 Hz. Keep one step for slower or missing timestamps.
+            constexpr double leadMs=1000./120;
+            // At 240 Hz the native sample trails the submitted glass by
+            // about two presents. A merged sample spans several presents.
             if(rendering && step*delta<0){
-                // A coalesced update can already outrun the last prediction.
                 const bool skipped=step*previousLead>0 && std::abs(step)>std::abs(previousLead)+.5/dpi;
-                const double lead=elapsed>0 && !skipped?std::clamp((1000./120)/elapsed,1.,2.):1.;
-                if(std::abs(step*lead)<std::abs(displacement))displacement+=step*lead;
+                const double frames=elapsed>0?leadMs/elapsed:1.;
+                double lead=std::clamp(frames,1.,2.);
+                if(repeated)lead=std::min(frames,1.);
+                else if(skipped)lead=1.;
+                double move=step*lead;
+                // At full cadence two future steps add three increments
+                // of velocity. Bound the correction to half a step.
+                if(lead>1 && previousStep*step>0){
+                    const double limit=.5*std::abs(step);
+                    move+=std::clamp(3*(step-previousStep),-limit,limit)*(lead-1);
+                }
+                if(std::abs(move)<std::abs(displacement))displacement+=move;
                 if(previous*delta>0 && std::abs(previous)<std::abs(displacement))
                     displacement=previous;
             }
+            repeated=false;
+            previousStep=rendering && step*delta<0 && elapsed>0 && elapsed<leadMs?step:0;
             // Keep native subpixel samples for velocity, but redraw the
             // glass only when its edge moves to another device pixel.
             if(rendering)displacement=std::round(displacement*dpi)/dpi;
@@ -10848,7 +10861,8 @@ void tick(HWND h) noexcept {
         }
         const double oldTray=motion.trayLeft;
         motion.trayLeft=trayKnown?trayLeft:0.;
-        if(motion.edge.trayOnly(oldTray,motion.trayLeft))motion.edge.stop();
+        // Even a tray-only resize can start a delayed Start slide. Tray X
+        // can also reverse between app changes. Neither ends glass tracking.
         const bool magnify=inside && peak>100 && (!trayKnown || pointerX<trayLeft);
         for(auto const& item:copy)try{
             auto& n=*item;
