@@ -1,4 +1,5 @@
 #include <winrt/Windows.UI.Xaml.Automation.h>
+#include <winrt/Windows.UI.Xaml.Media.Media3D.h>
 namespace prism {
 using F=FrameworkElement;
 using V=Media::VisualTreeHelper;
@@ -141,6 +142,7 @@ struct Node {
     winrt::weak_ref<F> weak;
     std::wstring kind;
     Media::CompositeTransform transform{nullptr};
+    Media::Media3D::CompositeTransform3D glass{nullptr};
     Media::Transform previous{nullptr};
     bool unset=true;
     double scale=1, offset=0;
@@ -166,6 +168,10 @@ struct Node {
             chevron->restore(weak.get());
             chevron.reset();
         }catch(...){}
+        if(glass)try{
+            if(auto e=weak.get();e && e.Transform3D()==glass)e.ClearValue(UIElement::Transform3DProperty());
+        }catch(...){}
+        glass=nullptr;
         if(transform) try {
             if(auto e=weak.get();e && e.RenderTransform()==transform){
                 if(unset)e.ClearValue(UIElement::RenderTransformProperty());
@@ -193,7 +199,7 @@ bool isDockRoot(XamlRoot const& root) {
 bool belongsToHost(Node& n,XamlRoot const& root,HWND h){
     if(n.cachedRoot.get()!=root){
         n.boxValid=false;
-        if(n.transform)n.release();
+        if(n.transform || n.glass)n.release();
         n.cachedIsland=nullptr;
     }
     if(!n.cachedIsland || !IsWindow(n.cachedIsland)){
@@ -272,6 +278,7 @@ thread_local ULONGLONG ready=0, lastReport=0;
 struct HostMotion {
     struct StartEdge {
         double displacement=0,sample=0;
+        double sampleMs=0;
         ULONGLONG until=0;
         bool waiting=false;
         std::weak_ptr<Node> surface;
@@ -293,18 +300,30 @@ struct HostMotion {
             // Preserve the previous left edge until the native transition starts.
             displacement+=(after-before)*.5;
             sample=displacement;
+            sampleMs=0;
             waiting=true;
         }
-        double follow(double delta,bool rendering=false,double dpi=1){
+        double follow(double delta,bool rendering=false,double dpi=1,double nowMs=0){
             if(waiting && displacement && delta==0)return displacement;
+            if(rendering && !waiting && delta==sample)return displacement;
+            const double elapsed=nowMs-sampleMs;
+            const double previous=displacement;
+            const double previousLead=previous-sample;
             const double step=delta-sample;
             sample=delta;
+            sampleMs=nowMs;
             waiting=false;
             displacement=std::abs(delta)<.05?0:delta;
-            // A render pass submits the glass after the native sample. Lead
-            // by one measured step only while approaching rest, never past it.
-            if(rendering && step*delta<0 && std::abs(step)<std::abs(displacement))
-                displacement+=step;
+            // The native sample and glass submission straddle two presents
+            // at 240 Hz. Keep one step for slower or missing timestamps.
+            if(rendering && step*delta<0){
+                // A coalesced update can already outrun the last prediction.
+                const bool skipped=step*previousLead>0 && std::abs(step)>std::abs(previousLead)+.5/dpi;
+                const double lead=elapsed>0 && !skipped?std::clamp((1000./120)/elapsed,1.,2.):1.;
+                if(std::abs(step*lead)<std::abs(displacement))displacement+=step*lead;
+                if(previous*delta>0 && std::abs(previous)<std::abs(displacement))
+                    displacement=previous;
+            }
             // Keep native subpixel samples for velocity, but redraw the
             // glass only when its edge moves to another device pixel.
             if(rendering)displacement=std::round(displacement*dpi)/dpi;
@@ -865,7 +884,8 @@ bool ownTransform(Node& n,F const& e,double cx,double cy){
     return true;
 }
 // Only the glass follows Start. Keep the right edge anchored at the tray.
-bool alignStart(HostMotion::StartEdge& edge,Node& n,const Node& start) noexcept {
+bool alignStart(HostMotion::StartEdge& edge,Node& n,const Node& start,
+                const winrt::Windows::Foundation::IInspectable& args=nullptr) noexcept {
     try{
         auto e=n.weak.get(),button=start.weak.get();
         if(!e || !button || n.removed || start.removed)return false;
@@ -875,12 +895,25 @@ bool alignStart(HostMotion::StartEdge& edge,Node& n,const Node& start) noexcept 
         if(!panel)return false;
         const double width=e.ActualWidth();
         const double visualX=button.TransformToVisual(panel).TransformPoint({0,0}).X;
-        const double dx=edge.follow(visualX-button.ActualOffset().x,bool(edge.render),root.RasterizationScale());
-        if(!dx || !(std::abs(dx)<width) || !ownTransform(n,e,width,0))return false;
+        auto frame=args?args.try_as<Media::RenderingEventArgs>():nullptr;
+        const double ms=frame?frame.RenderingTime().count()/10000.:0.;
+        const double dx=edge.follow(visualX-button.ActualOffset().x,bool(edge.render),root.RasterizationScale(),ms);
+        if(!dx || !(std::abs(dx)<width))return false;
+        // If another style takes the 2D transform mid-slide, yield the glass.
+        if(e.ReadLocalValue(UIElement::RenderTransformProperty())!=DependencyProperty::UnsetValue())return false;
+        if(!n.glass){
+            if(e.Transform3D() || e.ReadLocalValue(UIElement::Transform3DProperty())!=DependencyProperty::UnsetValue())
+                return false;
+            Media::Media3D::CompositeTransform3D glass;
+            glass.CenterX(width);
+            e.Transform3D(glass);
+            n.glass=glass;
+        }
+        if(e.Transform3D()!=n.glass)return false;
         const double scale=1-dx/width;
-        if(n.transform.CenterX()!=width)n.transform.CenterX(width);
+        if(n.glass.CenterX()!=width)n.glass.CenterX(width);
         if(n.writtenScale!=scale){
-            n.transform.ScaleX(scale);
+            n.glass.ScaleX(scale);
             n.writtenScale=scale;
         }
         return true;
@@ -903,12 +936,12 @@ bool followStart(HWND h,HostMotion::StartEdge& edge,const std::vector<std::share
             // Subscribe only during the actual slide. While waiting for a
             // delayed removal the existing reflow timer is sufficient.
             edge.render=Media::CompositionTarget::Rendering(winrt::auto_revoke,
-                [h,surface,start](auto&&,auto&&) noexcept {
+                [h,surface,start](auto&&,auto&& args) noexcept {
                     auto it=hostMotion.find(h);
                     if(it==hostMotion.end())return;
                     auto& live=it->second.edge;
                     if(live.render && live.surface.lock()==surface &&
-                       !alignStart(live,*surface,*start))live.stop();
+                       !alignStart(live,*surface,*start,args))live.stop();
                 });
             return true;
         }
@@ -1000,7 +1033,7 @@ bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost,FrameTime now){
 }
 bool hasVisuals(HWND h) noexcept {
     for(auto const& [id,n]:nodes){
-        if(!n->lit && !n->transform && n->desktopLight<=0)continue;
+        if(!n->lit && !n->transform && !n->glass && n->desktopLight<=0)continue;
         if(!n->cachedIsland || GetAncestor(n->cachedIsland,GA_ROOT)==h)return true;
     }
     return false;

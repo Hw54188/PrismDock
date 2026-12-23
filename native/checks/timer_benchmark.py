@@ -20,6 +20,7 @@ for path in [*(Path(name) for name in sys.argv[1:]), native / "motion.inc"]:
         wake = motion[motion.index("struct HostMotion"):motion.index("thread_local bool recorded")] + wake
     code = r"""
 #include <windows.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>

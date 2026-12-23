@@ -15,6 +15,7 @@ def section(name, start, end):
 
 code = r"""
 #include <windows.h>
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -62,15 +63,21 @@ code += r"""
 namespace lifecycle {
 struct UIElement {
     void** value;
+    void** glass;
     explicit operator bool() const {return value;}
+    void* Transform3D(){return *glass;}
+    static int Transform3DProperty(){return 2;}
     void* RenderTransform(){return *value;}
     void RenderTransform(void* t){*value=t;}
     static int RenderTransformProperty(){return 1;}
-    void ClearValue(int){*value=nullptr;}
+    void ClearValue(int property){
+        assert(property==Transform3DProperty() || property==RenderTransformProperty());
+        *(property==Transform3DProperty()?glass:value)=nullptr;
+    }
 };
 struct Node {
     struct Weak { UIElement element; UIElement get(){return element;} } weak;
-    void *transform=nullptr,*previous=nullptr;
+    void *glass=nullptr,*transform=nullptr,*previous=nullptr;
     double scale=1,offset=0,zoomSpeed=0,offsetSpeed=0,writtenScale=1,writtenOffset=0;
     bool unset=true,removed=false;
     int stamp=0;
@@ -93,16 +100,23 @@ void checkRemoval(){
     for(bool replaced:{false,true}){
         void* value=replaced?&external:&mine;
         auto old=nodes[1]=std::make_shared<Node>();
-        old->weak.element={&value};
+        void* glass=&external;
+        old->weak.element={&value,&glass};
         old->transform=&mine;
         old->scale=1.35; old->offset=-2; old->zoomSpeed=4; old->offsetSpeed=-3;
         auto before=geometryRevision;
         forget(1);
         assert(nodes.empty() && old->removed && geometryRevision>before);
-        assert(value==(replaced?&external:nullptr));
+        assert(value==(replaced?&external:nullptr) && glass==&external);
         assert(!old->transform && old->scale==1 && !old->offset && !old->zoomSpeed && !old->offsetSpeed);
         auto fresh=nodes[1]=std::make_shared<Node>();
         old->release();
+        value=&external;
+        glass=replaced?&external:&mine;
+        fresh->weak.element={&value,&glass};
+        fresh->glass=&mine;
+        fresh->release();
+        assert(!fresh->glass && glass==(replaced?&external:nullptr) && value==&external);
         assert(!fresh->removed && fresh->scale==1 && !fresh->transform);
         forget(1);
     }
@@ -288,6 +302,30 @@ int main(){
     assert(edge.follow(20,true)==18);
     edge.resize(1081,1037);
     assert(edge.follow(0)==-4); // continue from what was drawn
+    // A duplicated native sample must not undo the lead already drawn.
+    for(double sign:{1.,-1.}){
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(18.32*sign);
+        assert(edge.follow(17.61*sign,true)==17*sign);
+        assert(edge.follow(17.61*sign,true)==17*sign);
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(22*sign,true,1,100);
+        assert(edge.follow(21*sign,true,1,104)==19*sign);
+        assert(edge.follow(21*sign,true,1,108)==19*sign);
+        assert(edge.follow(19*sign,true,1,112)==17*sign);
+        assert(edge.follow(18*sign,true,1,128)==17*sign);
+        assert(edge.follow(16*sign,true,1,160)==14*sign);
+        assert(edge.follow(0,true,1,176)==0);
+        edge.resize(1037,1037+36*sign);
+        edge.follow(18*sign,true,1,200);
+        assert(edge.follow(17*sign,true,1,204)==15*sign);
+        // A merged sample already travelled beyond the predicted edge.
+        assert(edge.follow(14*sign,true,1,208)==11*sign);
+        assert(edge.follow(13.9*sign,true,1,212)==11*sign);
+        assert(edge.follow(0,true,1,216)==0);
+    }
     for(double direction:{-1.,1.}){
         edge.stop();
         edge.resize(1037,1037+44*direction);
@@ -298,6 +336,12 @@ int main(){
         assert(edge.follow(21.7*direction,true,1.5)==(32./1.5)*direction);
         assert(edge.follow(.25*direction,true,1.5)==0);
     }
+    // followStart samples before it subscribes to Rendering.
+    edge.resize(1037,1081);
+    assert(edge.follow(0)==22 && edge.follow(21.9)==21.9);
+    assert(edge.follow(21.1,true,1,10000)==20);
+    assert(edge.follow(20.1,true,1,10004)==18);
+    assert(edge.follow(0,true,1,10008)==0);
     auto glass=std::make_shared<Node>();
     edge.surface=glass;
     edge.until=1000;
