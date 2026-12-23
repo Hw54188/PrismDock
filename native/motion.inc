@@ -1,3 +1,4 @@
+#include <winrt/Windows.UI.Xaml.Automation.h>
 namespace prism {
 using F=FrameworkElement;
 using V=Media::VisualTreeHelper;
@@ -269,6 +270,47 @@ thread_local bool debug=false, busy=false, enabled=true;
 thread_local int radius=96, peak=130;
 thread_local ULONGLONG ready=0, lastReport=0;
 struct HostMotion {
+    struct StartEdge {
+        double displacement=0,sample=0;
+        ULONGLONG until=0;
+        bool waiting=false;
+        std::weak_ptr<Node> surface;
+        Media::CompositionTarget::Rendering_revoker render{};
+        void stop() noexcept {
+            render.revoke();
+            if(auto n=surface.lock())n->release();
+            *this={};
+        }
+        static bool centered(double before,double after,double available){
+            // Exclude the initial full-width shell surface and overflow.
+            return before>0 && after>0 && before<available && after<available;
+        }
+        bool trayOnly(double oldLeft,double newLeft) const {
+            // App growth moves the tray right. Tray growth moves it left.
+            return waiting && oldLeft>0 && newLeft>0 && (newLeft-oldLeft)*displacement<0;
+        }
+        void resize(double before,double after){
+            // Preserve the previous left edge until the native transition starts.
+            displacement+=(after-before)*.5;
+            sample=displacement;
+            waiting=true;
+        }
+        double follow(double delta,bool rendering=false,double dpi=1){
+            if(waiting && displacement && delta==0)return displacement;
+            const double step=delta-sample;
+            sample=delta;
+            waiting=false;
+            displacement=std::abs(delta)<.05?0:delta;
+            // A render pass submits the glass after the native sample. Lead
+            // by one measured step only while approaching rest, never past it.
+            if(rendering && step*delta<0 && std::abs(step)<std::abs(displacement))
+                displacement+=step;
+            // Keep native subpixel samples for velocity, but redraw the
+            // glass only when its edge moves to another device pixel.
+            if(rendering)displacement=std::round(displacement*dpi)/dpi;
+            return displacement;
+        }
+    } edge;
     POINT cursor{-1,-1};
     uint64_t revision=0;
     bool settled=false;
@@ -469,7 +511,10 @@ void forgetHost(HWND h) noexcept {
     KillTimer(h,timerId());
     fastTimerHosts.erase(h);
     anchorCache.erase(h);
-    hostMotion.erase(h);
+    if(auto i=hostMotion.find(h);i!=hostMotion.end()){
+        i->second.edge.stop();
+        hostMotion.erase(i);
+    }
 }
 thread_local uint64_t anchorRevision=1;
 thread_local uint64_t geometryRevision=1;
@@ -542,7 +587,12 @@ void observe(ElementId id, F const& e) noexcept {
             kind=L"desktop";
         }
         else if(cls==L"Taskbar.TaskbarExtensionElement"){if(!debug)return;kind=L"extension";}
-        else if(cls==L"Taskbar.ExperienceToggleButton"){if(!debug)return;kind=L"toggle";}
+        else if(cls==L"Taskbar.ExperienceToggleButton"){
+            if(e.Name()==L"LaunchListButton" &&
+               wux::Automation::AutomationProperties::GetAutomationId(e)==L"StartButton")kind=L"start";
+            else if(debug)kind=L"toggle";
+            else return;
+        }
         else {
             // Names are read once and only for classes which still need them.
             auto name=e.Name();
@@ -596,7 +646,18 @@ void observe(ElementId id, F const& e) noexcept {
                         for(auto h:g_taskbarSurfaceSubclassedWindows){
                             if(!belongsToHost(*node,root,h))continue;
                             if(enabled && before>0){
-                                hostMotion[h].beginReflow(GetTickCount64());
+                                auto& motion=hostMotion[h];
+                                motion.beginReflow(GetTickCount64());
+                                if(node->kind==L"surface"){
+                                    auto& edge=motion.edge;
+                                    if(element.Margin().Left>0 && edge.centered(before,after,root.Size().Width)){
+                                        if(edge.surface.lock()!=node)edge.stop();
+                                        edge.render.revoke();
+                                        edge.surface=node;
+                                        edge.until=motion.trackUntil;
+                                        edge.resize(before,after);
+                                    }else edge.stop();
+                                }
                                 // The shell can move a departing button across the tray
                                 // before the next WM_TIMER is delivered.
                                 tick(h);
@@ -643,7 +704,7 @@ void refreshMotion(){
     radius=nextRadius;
     for(auto& [h,state]:hostMotion){
         state.settled=false;
-        if(!enabled)state={};
+        if(!enabled){state.edge.stop();state={};}
         requestFrame(h);
     }
     std::vector<std::shared_ptr<Node>> active;
@@ -682,6 +743,7 @@ void stop() noexcept {
     ++anchorRevision;
     highlightOwners.clear();highlightSeen=highlightRejected=highlightClaims=highlightReleases=0;
     highlightCalls=highlightBadBrush=highlightBadAlpha=0;
+    for(auto& [h,state]:hostMotion)state.edge.stop();
     auto old=std::move(nodes);
     for(auto& [id,n]:old)n->release();
     ResetThreadLocal(nodes);sample={};ready=lastReport=0;
@@ -780,11 +842,8 @@ void updateQuickSettingsAnchor(HWND taskbar) {
     else quickSettings::ClearAnchor(taskbar);
 }
 using FrameTime=std::chrono::steady_clock::time_point;
-bool animate(Node& n,F const& e,const IconTarget& goal,FrameTime now,double width,double height) {
-    const double target=goal.scale,shift=goal.shift;
+bool ownTransform(Node& n,F const& e,double cx,double cy){
     if(!n.transform){
-        if(target>=1 && target<=1.001 && std::abs(shift)<.05 &&
-           (!goal.slotWidth || goal.safeShift(width,1,0)==0))return false;
         // Only take over a default or identity matrix. Do not touch a binding
         // or a transform authored by the shell or another mod.
         auto prop=UIElement::RenderTransformProperty();
@@ -799,10 +858,69 @@ bool animate(Node& n,F const& e,const IconTarget& goal,FrameTime now,double widt
             if(m.M11!=1||m.M22!=1||m.M12||m.M21||m.OffsetX||m.OffsetY)return false;
         }
         Media::CompositeTransform t;
-        t.CenterX(width/2);t.CenterY(height*(plates?.5:.64));
+        t.CenterX(cx);t.CenterY(cy);
         n.previous=prev;e.RenderTransform(t);n.transform=t;
     }
     if(e.RenderTransform()!=n.transform){n.release();return false;}
+    return true;
+}
+// Only the glass follows Start. Keep the right edge anchored at the tray.
+bool alignStart(HostMotion::StartEdge& edge,Node& n,const Node& start) noexcept {
+    try{
+        auto e=n.weak.get(),button=start.weak.get();
+        if(!e || !button || n.removed || start.removed)return false;
+        auto root=e.XamlRoot();
+        if(!root || root!=button.XamlRoot() || button.Visibility()!=Visibility::Visible)return false;
+        auto panel=parent(button);
+        if(!panel)return false;
+        const double width=e.ActualWidth();
+        const double visualX=button.TransformToVisual(panel).TransformPoint({0,0}).X;
+        const double dx=edge.follow(visualX-button.ActualOffset().x,bool(edge.render),root.RasterizationScale());
+        if(!dx || !(std::abs(dx)<width) || !ownTransform(n,e,width,0))return false;
+        const double scale=1-dx/width;
+        if(n.transform.CenterX()!=width)n.transform.CenterX(width);
+        if(n.writtenScale!=scale){
+            n.transform.ScaleX(scale);
+            n.writtenScale=scale;
+        }
+        return true;
+    }catch(...){return false;}
+}
+bool followStart(HWND h,HostMotion::StartEdge& edge,const std::vector<std::shared_ptr<Node>>& frame,ULONGLONG now){
+    if(!edge.until)return false;
+    if(now>=edge.until){edge.stop();return false;}
+    if(edge.render)return true;
+    auto surface=edge.surface.lock();
+    if(surface && !surface->removed)try{
+        auto e=surface->weak.get();
+        auto root=e?e.XamlRoot():nullptr;
+        if(root && belongsToHost(*surface,root,h))for(auto& start:frame){
+            if(start->kind!=L"start" || start->removed)continue;
+            auto button=start->weak.get();
+            if(!button || button.XamlRoot()!=root)continue;
+            if(!alignStart(edge,*surface,*start))break;
+            if(edge.waiting)return true;
+            // Subscribe only during the actual slide. While waiting for a
+            // delayed removal the existing reflow timer is sufficient.
+            edge.render=Media::CompositionTarget::Rendering(winrt::auto_revoke,
+                [h,surface,start](auto&&,auto&&) noexcept {
+                    auto it=hostMotion.find(h);
+                    if(it==hostMotion.end())return;
+                    auto& live=it->second.edge;
+                    if(live.render && live.surface.lock()==surface &&
+                       !alignStart(live,*surface,*start))live.stop();
+                });
+            return true;
+        }
+    }catch(...){}
+    edge.stop();
+    return false;
+}
+bool animate(Node& n,F const& e,const IconTarget& goal,FrameTime now,double width,double height) {
+    const double target=goal.scale,shift=goal.shift;
+    if(!n.transform && target>=1 && target<=1.001 && std::abs(shift)<.05 &&
+       (!goal.slotWidth || goal.safeShift(width,1,0)==0))return false;
+    if(!ownTransform(n,e,width/2,height*(plates?.5:.64)))return false;
     double dt=std::chrono::duration<double>(now-n.stamp).count();
     if(dt>.09)dt=.016;
     n.stamp=now;
@@ -1033,6 +1151,7 @@ void tick(HWND h) noexcept {
         }
         const double oldTray=motion.trayLeft;
         motion.trayLeft=trayKnown?trayLeft:0.;
+        if(motion.edge.trayOnly(oldTray,motion.trayLeft))motion.edge.stop();
         const bool magnify=inside && peak>100 && (!trayKnown || pointerX<trayLeft);
         for(auto const& item:copy)try{
             auto& n=*item;
@@ -1278,6 +1397,7 @@ void tick(HWND h) noexcept {
             }
         }
 #endif
+        if(followStart(h,motion.edge,copy,now))geometryMoving=true;
         motion.finishFrame(now,geometryMoving);
         // Distant cached buttons may still contain intermediate native positions.
         if(tracking && !motion.trackUntil)++geometryRevision;

@@ -27,6 +27,8 @@ code = r"""
 #include <atomic>
 #include <unordered_set>
 namespace wuc { using CompositionSurfaceBrush = const wchar_t*; }
+struct Node {bool released=false;void release(){released=true;}};
+namespace Media {struct CompositionTarget {struct Rendering_revoker {void revoke(){}};};}
 namespace quickSettings { bool Enabled(){return false;} }
 std::unordered_set<HWND> fastTimerHosts, g_taskbarSurfaceSubclassedWindows;
 HWND bar=(HWND)1, other=(HWND)2;
@@ -255,6 +257,52 @@ void checkWatcher(){
 """
 code += r"""
 int main(){
+    // Centered glass moves immediately. Start's native slide can begin
+    // only after the outgoing app has finished its own transition.
+    HostMotion::StartEdge edge;
+    assert(!edge.centered(2560,993,2560) && !edge.centered(993,2560,2560));
+    assert(edge.centered(1037,1081,2560));
+    edge.resize(1037,1081);
+    assert(!edge.trayOnly(1562,1584) && edge.trayOnly(1562,1540));
+    assert(edge.follow(0)==22 && edge.follow(21.9)==21.9);
+    assert(edge.follow(4)==4 && edge.follow(0)==0);
+    edge.resize(1081,1037);
+    assert(!edge.trayOnly(1584,1562) && edge.trayOnly(1540,1562));
+    for(int i=0;i<32;++i)assert(edge.follow(0)==-22);
+    assert(edge.follow(-22)==-22 && edge.follow(-12)==-12);
+    edge.resize(1037,1081);
+    assert(edge.follow(0)==10 && edge.follow(9)==9);
+    assert(edge.follow(.01)==0);
+    edge.resize(1037,1081);
+    edge.resize(1081,1037);
+    assert(edge.follow(0)==0);
+    for(double direction:{-1.,1.}){
+        edge.resize(1037,1037+44*direction);
+        assert(edge.follow(22*direction)==22*direction);
+        assert(edge.follow(20*direction,true)==18*direction);
+        assert(edge.follow(3*direction,true)==3*direction);
+        assert(edge.follow(0,true)==0);
+    }
+    edge.resize(1037,1081);
+    edge.follow(22);
+    assert(edge.follow(20,true)==18);
+    edge.resize(1081,1037);
+    assert(edge.follow(0)==-4); // continue from what was drawn
+    for(double direction:{-1.,1.}){
+        edge.stop();
+        edge.resize(1037,1037+44*direction);
+        assert(edge.follow(22*direction)==22*direction);
+        assert(edge.follow(21.9*direction,true)==22*direction);
+        // 21.8 - 0.1 still rounds to 33 physical pixels at 150%.
+        assert(edge.follow(21.8*direction,true,1.5)==22*direction);
+        assert(edge.follow(21.7*direction,true,1.5)==(32./1.5)*direction);
+        assert(edge.follow(.25*direction,true,1.5)==0);
+    }
+    auto glass=std::make_shared<Node>();
+    edge.surface=glass;
+    edge.until=1000;
+    edge.stop();
+    assert(glass->released && edge.surface.expired() && !edge.until && !edge.displacement);
     lifecycle::checkRemoval();
     checkWatcher();
     g_taskbarSurfaceSubclassedWindows.insert(bar);

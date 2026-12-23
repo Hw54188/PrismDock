@@ -21,10 +21,14 @@ for path in [*(Path(name) for name in sys.argv[1:]), native / "motion.inc"]:
     code = r"""
 #include <windows.h>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <memory>
 #include <unordered_set>
 #include <unordered_map>
 #include <atomic>
+struct Node {void release(){}};
+namespace Media {struct CompositionTarget {struct Rendering_revoker {void revoke(){}};};}
 bool enabled=true;
 std::unordered_set<HWND> g_taskbarSurfaceSubclassedWindows,fastTimerHosts;
 UINT_PTR timerId(){return 1;}
