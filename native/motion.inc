@@ -162,7 +162,33 @@ struct Node {
     FrameworkElement::LayoutUpdated_revoker layoutRevoker{};
     FrameworkElement::SizeChanged_revoker sizeRevoker{};
     std::unique_ptr<prismChevron::Alignment> chevron;
+    struct Slide {
+        using Matrix=wf::Numerics::float4x4;
+        wuc::ExpressionAnimation animation{nullptr};
+        float width=0,hold=0,home=0,dpi=0;
+        static Matrix at(float dx,float span){
+            auto m=Matrix::identity();
+            m.m11=1-dx/span;
+            m.m41=dx;
+            return m;
+        }
+        // The XAML getter retains the base value during composition.
+        bool owns(Matrix m) const {return m==at(hold,width);}
+    };
+    std::unique_ptr<Slide> slide;
+    void stopSlide() noexcept {
+        auto current=std::move(slide);
+        if(!current)return;
+        try{
+            if(auto e=weak.get();e && current->owns(e.TransformMatrix())){
+                if(current->animation)e.StopAnimation(current->animation);
+                // StopAnimation can leave the last composed offset on the element.
+                if(current->hold && current->owns(e.TransformMatrix()))e.TransformMatrix(Slide::Matrix::identity());
+            }
+        }catch(...){}
+    }
     void release() noexcept {
+        stopSlide();
         if(chevron)try{
             layoutRevoker.revoke();
             chevron->restore(weak.get());
@@ -199,7 +225,7 @@ bool isDockRoot(XamlRoot const& root) {
 bool belongsToHost(Node& n,XamlRoot const& root,HWND h){
     if(n.cachedRoot.get()!=root){
         n.boxValid=false;
-        if(n.transform || n.glass)n.release();
+        if(n.transform || n.glass || n.slide)n.release();
         n.cachedIsland=nullptr;
     }
     if(!n.cachedIsland || !IsWindow(n.cachedIsland)){
@@ -280,7 +306,7 @@ struct HostMotion {
         double displacement=0,sample=0;
         double sampleMs=0,previousStep=0,previousIntervalMs=0;
         ULONGLONG until=0;
-        bool waiting=false,repeated=false;
+        bool waiting=false,repeated=false,retarget=false;
         std::weak_ptr<Node> surface;
         Media::CompositionTarget::Rendering_revoker render{};
         void stop() noexcept {
@@ -292,7 +318,11 @@ struct HostMotion {
             // Exclude the initial full-width shell surface and overflow.
             return before>0 && after>0 && before<available && after<available;
         }
-        void resize(double before,double after){
+        bool holdGlass() const {return waiting && !retarget;}
+        void resize(double before,double after,bool linked=false){
+            // Mid-slide expansion already has a live Offset. Holding the last
+            // timer sample here would briefly rewind the glass.
+            retarget=linked && after>before;
             // Preserve the previous left edge until the native transition starts.
             displacement+=(after-before)*.5;
             sample=displacement;
@@ -693,7 +723,8 @@ void observe(ElementId id, F const& e) noexcept {
                                         edge.render.revoke();
                                         edge.surface=node;
                                         edge.until=motion.trackUntil;
-                                        edge.resize(before,after);
+                                        edge.resize(before,after,node->slide && node->slide->animation);
+                                        node->stopSlide();
                                     }else edge.stop();
                                 }
                                 // The shell can move a departing button across the tray
@@ -902,6 +933,41 @@ bool ownTransform(Node& n,F const& e,double cx,double cy){
     if(e.RenderTransform()!=n.transform){n.release();return false;}
     return true;
 }
+// Use Start's compositor position in the same frame as the glass. During a
+// delayed removal Offset still describes the old layout, so hold the old edge
+// until TransformToVisual first observes the native slide.
+bool composeSlide(Node& n,F const& e,F const& button,float width,float dx,float dpi,float home,bool hold){
+    if(n.slide){
+        if(n.button.get()!=button || n.slide->width!=width || !n.slide->owns(e.TransformMatrix()))
+            return false;
+        if(n.slide->animation)return n.slide->home==home && n.slide->dpi==dpi;
+        if(hold)return true;
+    }else{
+        if(e.TransformMatrix()!=Node::Slide::Matrix::identity())return false;
+        n.button=winrt::make_weak(button);
+        n.slide=std::make_unique<Node::Slide>();
+        n.slide->width=width;
+        if(hold){
+            n.slide->hold=dx;
+            e.TransformMatrix(Node::Slide::at(dx,width));
+            return true;
+        }
+    }
+    auto source=wuxh::ElementCompositionPreview::GetElementVisual(button);
+    auto animation=source.Compositor().CreateExpressionAnimation(
+        L"Matrix4x4(1.0 - Round((src.Offset.X - home) * dpi) / (dpi * span),0,0,0,"
+        L"0,1,0,0,0,0,1,0,Round((src.Offset.X - home) * dpi) / dpi,0,0,1)");
+    animation.SetReferenceParameter(L"src",source);
+    animation.SetScalarParameter(L"home",home);
+    animation.SetScalarParameter(L"span",width);
+    animation.SetScalarParameter(L"dpi",dpi);
+    animation.Target(L"TransformMatrix");
+    e.StartAnimation(animation);
+    n.slide->home=home;
+    n.slide->dpi=dpi;
+    n.slide->animation=std::move(animation);
+    return true;
+}
 // Only the glass follows Start. Keep the right edge anchored at the tray.
 bool alignStart(HostMotion::StartEdge& edge,Node& n,const Node& start,
                 const winrt::Windows::Foundation::IInspectable& args=nullptr) noexcept {
@@ -916,13 +982,24 @@ bool alignStart(HostMotion::StartEdge& edge,Node& n,const Node& start,
         const double visualX=button.TransformToVisual(panel).TransformPoint({0,0}).X;
         auto frame=args?args.try_as<Media::RenderingEventArgs>():nullptr;
         const double ms=frame?frame.RenderingTime().count()/10000.:0.;
-        const double dx=edge.follow(visualX-button.ActualOffset().x,bool(edge.render),root.RasterizationScale(),ms);
+        const auto home=button.ActualOffset().x;
+        const auto dpi=root.RasterizationScale();
+        const double dx=edge.follow(visualX-home,bool(edge.render),dpi,ms);
         if(!dx || !(std::abs(dx)<width))return false;
         // If another style takes the 2D transform mid-slide, yield the glass.
         if(e.ReadLocalValue(UIElement::RenderTransformProperty())!=DependencyProperty::UnsetValue())return false;
         if(!n.glass){
             if(e.Transform3D() || e.ReadLocalValue(UIElement::Transform3DProperty())!=DependencyProperty::UnsetValue())
                 return false;
+            if(e.Projection() || e.ReadLocalValue(UIElement::ProjectionProperty())!=DependencyProperty::UnsetValue())
+                return false;
+            try{
+                return composeSlide(n,e,button,float(width),float(dx),dpi,home,edge.holdGlass());
+            }catch(...){
+                // Keep the Rendering fallback on shells that reject a facade animation.
+                n.stopSlide();
+                if(e.TransformMatrix()!=Node::Slide::Matrix::identity())return false;
+            }
             Media::Media3D::CompositeTransform3D glass;
             glass.CenterX(width);
             e.Transform3D(glass);
@@ -951,7 +1028,7 @@ bool followStart(HWND h,HostMotion::StartEdge& edge,const std::vector<std::share
             auto button=start->weak.get();
             if(!button || button.XamlRoot()!=root)continue;
             if(!alignStart(edge,*surface,*start))break;
-            if(edge.waiting)return true;
+            if(edge.waiting || surface->slide)return true;
             // Subscribe only during the actual slide. While waiting for a
             // delayed removal the existing reflow timer is sufficient.
             edge.render=Media::CompositionTarget::Rendering(winrt::auto_revoke,
@@ -1052,7 +1129,7 @@ bool updateDesktop(HWND h,RECT screen,POINT pt,bool inHost,FrameTime now){
 }
 bool hasVisuals(HWND h) noexcept {
     for(auto const& [id,n]:nodes){
-        if(!n->lit && !n->transform && !n->glass && n->desktopLight<=0)continue;
+        if(!n->lit && !n->transform && !n->glass && !n->slide && n->desktopLight<=0)continue;
         if(!n->cachedIsland || GetAncestor(n->cachedIsland,GA_ROOT)==h)return true;
     }
     return false;

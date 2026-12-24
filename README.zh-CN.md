@@ -9,7 +9,7 @@ Prism Dock 是为 Windows 11 开发的 [Windhawk](https://windhawk.net/) Mod。�
 Windows 保留原生按钮、菜单和点击区域。右键单击居中玻璃两侧的任务栏空白处，仍能打开含「任务管理器」和「任务栏设置」的系统菜单。
 
 > [!IMPORTANT]
-> **兼容性：** Prism Dock 0.6.11 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。
+> **兼容性：** Prism Dock 0.6.12 仅在 Windows 11 x64 **内部版本 26300** 上初始化。安装前按 `Win + R` 运行 `winver`，确认系统内部版本。当前布局针对屏幕底部居中的横向任务栏调校；多显示器、其他 DPI 或缩放设置尚未充分测试。
 
 [查看完整源码](native/prism-dock.wh.cpp) · [下载当前单文件源码](https://raw.githubusercontent.com/Hw54188/PrismDock/main/native/prism-dock.wh.cpp) · [反馈问题](https://github.com/Hw54188/PrismDock/issues)
 
@@ -73,7 +73,7 @@ python native/checks/timer_benchmark.py
 ### 动画如何跟随 Windows
 
 - 调整动画开关、放大比例或影响半径后，当前任务栏直接应用新设置。点击后，Dock 跟踪按钮和托盘位置，连续几帧稳定后停止，最长跟踪一秒。
-- Windows 根据应用和托盘内容调整整栏宽度。开启动画时，玻璃左缘会等待原生「开始」按钮移动。相邻两次快速更新的间隔相近时，Dock 使用平均间隔来减少留白抖动。
+- Windows 根据应用和托盘内容调整整栏宽度。开启动画时，玻璃左缘会等待「开始」按钮起步，再由 Windows 合成器同步两者的位置。玻璃右缘保持与托盘对齐。
 - 连续开关多个窗口时，原生按钮可能短暂贴合，开始区宽度也可能有几像素的瞬时偏差。
 
 Windhawk 入口和按进程更新逻辑位于 [mod.inc](native/mod.inc)，[config.inc](native/config.inc) 定义各宿主读取哪些设置。任务栏由[布局](native/style.inc)、[动画](native/motion.inc) 和[折射](native/lens.inc) 组成。[快速设置](native/quick-settings.inc) 负责面板定位，[开始菜单](native/start/start.inc) 使用[独立折射算法](native/start/lens.inc)。

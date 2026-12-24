@@ -64,10 +64,23 @@ code += section("motion.inc", "void requestFrame(", "void ensureMouseWakeHook(")
 code += section("motion.inc", "bool needsGuard(", "struct AnchorCache")
 code += r"""
 namespace lifecycle {
+namespace wf::Numerics {
+struct float4x4 {
+    float m11=1,m41=0,m42=0;
+    static float4x4 identity(){return {};}
+    bool operator==(const float4x4&) const = default;
+};
+}
+using Matrix=wf::Numerics::float4x4;
+namespace wuc {using ExpressionAnimation=int*;}
 struct UIElement {
     void** value;
     void** glass;
-    explicit operator bool() const {return value;}
+    Matrix* matrix=nullptr;
+    Matrix TransformMatrix(){return *matrix;}
+    void TransformMatrix(Matrix m){*matrix=m;}
+    void StopAnimation(int* count){++*count;}
+    explicit operator bool() const {return value || matrix;}
     void* Transform3D(){return *glass;}
     static int Transform3DProperty(){return 2;}
     void* RenderTransform(){return *value;}
@@ -89,7 +102,7 @@ struct Node {
     struct Chevron {void restore(UIElement){}};
     std::unique_ptr<Chevron> chevron;
 """
-code += section("motion.inc", "void release() noexcept", "thread_local std::unordered_map<ElementId")
+code += section("motion.inc", "struct Slide {", "thread_local std::unordered_map<ElementId")
 code += r"""
 using ElementId=int;
 std::map<int,std::shared_ptr<Node>> nodes;
@@ -100,6 +113,26 @@ code += section("motion.inc", "void forget(ElementId id) noexcept {", "bool anim
 code += r"""
 void checkRemoval(){
     int mine,external;
+    // StopAnimation can leave the last displayed matrix on the XAML surface.
+    for(float width:{949.f,1025.5f})for(float dx:{-44.f,16.f,22.5f}){
+        for(bool animated:{false,true})for(int replaced:{0,1,2}){
+            Node node;
+            int stops=0;
+            auto m=Node::Slide::at(dx,width);
+            assert(std::abs(width*m.m11+m.m41-width)<.0002 && m.m41==dx);
+            node.weak.element={nullptr,nullptr,&m};
+            node.slide=std::make_unique<Node::Slide>();
+            node.slide->width=width;
+            node.slide->hold=dx;
+            if(animated)node.slide->animation=&stops;
+            if(replaced==1)m.m42=6;
+            if(replaced==2)m=Node::Slide::at(dx/2,width);
+            auto expected=replaced?m:Matrix::identity();
+            node.release();
+            node.release();
+            assert(!node.slide && m==expected && stops==(animated && !replaced));
+        }
+    }
     for(bool replaced:{false,true}){
         void* value=replaced?&external:&mine;
         auto old=nodes[1]=std::make_shared<Node>();
@@ -347,6 +380,16 @@ int main(){
         assert(edge.follow(0)==44*sign);
         assert(edge.follow(43.94*sign)==43.94*sign);
     }
+    // A second expansion can retarget the live native animation immediately.
+    // Shrinking can instead leave Start stationary until the last app exits.
+    edge.stop();
+    edge.resize(993,1037,true);
+    assert(edge.follow(0)==22 && !edge.holdGlass());
+    edge.resize(1037,993,true);
+    edge.resize(993,949,true);
+    assert(edge.follow(0)==-22 && edge.holdGlass());
+    assert(edge.follow(-21)==-21 && !edge.holdGlass());
+    edge.stop();
     // A real tray drop changes the bar by 32 DIP. Start stays put
     // for about 490 ms before sliding 16 DIP in either direction.
     for(double sign:{-1.,1.}){

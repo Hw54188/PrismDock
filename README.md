@@ -9,7 +9,7 @@ As you open apps or move tray icons, the left edge of the glass follows Start an
 Windows retains its native buttons, menus, and click targets. Right-click the empty taskbar space on either side of the centered glass to open the system menu with Task Manager and Taskbar settings.
 
 > [!IMPORTANT]
-> **Compatibility:** Prism Dock 0.6.11 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
+> **Compatibility:** Prism Dock 0.6.12 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
 
 [Full source](native/prism-dock.wh.cpp) · [Download current single-file source](https://raw.githubusercontent.com/Hw54188/PrismDock/main/native/prism-dock.wh.cpp) · [Report an issue](https://github.com/Hw54188/PrismDock/issues)
 
@@ -71,7 +71,7 @@ python native/checks/timer_benchmark.py
 ### How motion follows Windows
 
 - Animation, magnification, and radius changes apply in place. After a click, the Dock tracks buttons and the tray until their positions stabilize for several frames, for up to one second.
-- Windows resizes the bar as apps and tray contents change. With animation enabled, the glass waits for Start to move. The Dock averages consecutive short frame intervals of similar length to reduce shifts in the gap beside Start.
+- Windows resizes the bar as apps and tray contents change. With animation enabled, the left edge of the glass waits for Start to move, then follows its position in the Windows compositor. The right edge stays aligned with the tray.
 - Opening or closing multiple windows in quick succession can briefly bring native buttons into contact or change the width of the Start area by a few pixels.
 
 The Windhawk entry points and per-process update logic live in [mod.inc](native/mod.inc); [config.inc](native/config.inc) defines which settings each host reads. The taskbar combines [layout](native/style.inc), [animation](native/motion.inc), and [refraction](native/lens.inc). [Quick Settings](native/quick-settings.inc) handles panel positioning, while the [Start menu](native/start/start.inc) uses its own [lens algorithm](native/start/lens.inc).
