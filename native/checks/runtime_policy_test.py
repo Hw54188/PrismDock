@@ -404,6 +404,16 @@ code += r"""
         edge.follow(22*sign,true,1,100);
         edge.follow(21*sign,true,1,103.277);
         assert(edge.follow(19*sign,true,1,111.469)==17*sign);
+        // A slow frame can cover the same distance as the preceding
+        // fast one. Reusing the shorter period here overshoots by 2 DIP.
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(22*sign,true,1,100);
+        edge.follow(20*sign,true,1,103.2768);
+        assert(edge.follow(18*sign,true,1,111.4688)==16*sign);
+        // Sustained slower motion must not inherit the fast cadence.
+        assert(edge.follow(16*sign,true,1,118.4688)==14*sign);
+        assert(edge.follow(14*sign,true,1,125.4688)==12*sign);
         edge.stop();
         edge.resize(1037,1037+44*sign);
         edge.follow(22*sign,true,1,100);

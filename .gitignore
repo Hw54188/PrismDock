@@ -43,5 +43,6 @@ __pycache__/
 !/native/checks/analyze_click_trace.py
 !/native/checks/dock_width_test.py
 !/native/checks/runtime_policy_test.py
+!/native/checks/start_edge_analysis.py
 !/native/checks/timer_benchmark.py
 !/native/checks/analyze_tray_detail.py
