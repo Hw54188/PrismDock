@@ -388,6 +388,31 @@ code += r"""
         edge.follow(21.9*sign,true,1,10000);
         assert(edge.follow(21.1*sign,true,1,10004)==20*sign);
     }
+    // Steady motion at 240 Hz can have alternating RenderingTime
+    // intervals. A single longer interval must not stall the edge.
+    for(double sign:{-1.,1.}){
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(20.450*sign,true,1,100);
+        edge.follow(20.154*sign,true,1,103.277);
+        edge.follow(19.807*sign,true,1,106.554);
+        assert(edge.follow(19.398*sign,true,1,111.469)==18*sign);
+        // Missing a present can double the interval without repeating
+        // a sample or exceeding the previous predicted movement.
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(22*sign,true,1,100);
+        edge.follow(21*sign,true,1,103.277);
+        assert(edge.follow(19*sign,true,1,111.469)==17*sign);
+        edge.stop();
+        edge.resize(1037,1037+44*sign);
+        edge.follow(22*sign,true,1,100);
+        edge.follow(20*sign,true,1,104);
+        assert(edge.follow(18*sign,true,1,113)==16*sign);
+        // Slower samples retain the single-step fallback.
+        assert(edge.follow(16*sign,true,1,128)==14*sign);
+        assert(edge.follow(0,true,1,145)==0);
+    }
     // A delayed native update can combine several frames. Do not
     // project that whole distance again, then wait for Start to catch up.
     for(double sign:{-1.,1.}){

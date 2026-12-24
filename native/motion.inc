@@ -278,7 +278,7 @@ thread_local ULONGLONG ready=0, lastReport=0;
 struct HostMotion {
     struct StartEdge {
         double displacement=0,sample=0;
-        double sampleMs=0,previousStep=0;
+        double sampleMs=0,previousStep=0,previousIntervalMs=0;
         ULONGLONG until=0;
         bool waiting=false,repeated=false;
         std::weak_ptr<Node> surface;
@@ -296,7 +296,7 @@ struct HostMotion {
             // Preserve the previous left edge until the native transition starts.
             displacement+=(after-before)*.5;
             sample=displacement;
-            sampleMs=previousStep=0;
+            sampleMs=previousStep=previousIntervalMs=0;
             repeated=false;
             waiting=true;
         }
@@ -316,13 +316,18 @@ struct HostMotion {
             waiting=false;
             displacement=std::abs(delta)<.05?0:delta;
             constexpr double leadMs=1000./120;
+            const bool fastSample=rendering && !repeated && step*delta<0 && elapsed>0 && elapsed<leadMs;
             // At 240 Hz the native sample trails the submitted glass by
             // about two presents. A merged sample spans several presents.
             if(rendering && step*delta<0){
                 const bool skipped=step*previousLead>0 && std::abs(step)>std::abs(previousLead)+.5/dpi;
-                const double frames=elapsed>0?leadMs/elapsed:1.;
-                double lead=std::clamp(frames,1.,2.);
-                if(repeated)lead=std::min(frames,1.);
+                // RenderingTime can alternate short and long intervals at
+                // a steady cadence. Average only consecutive fast samples.
+                // An interval twice as long can contain a missed present.
+                const bool adjacent=fastSample && elapsed<2*previousIntervalMs && previousIntervalMs<2*elapsed;
+                const double period=adjacent?.5*(previousIntervalMs+elapsed):elapsed;
+                double lead=period>0?std::clamp(leadMs/period,1.,2.):1.;
+                if(repeated)lead=elapsed>leadMs?leadMs/elapsed:1.;
                 else if(skipped)lead=1.;
                 double move=step*lead;
                 // At full cadence two future steps add three increments
@@ -335,8 +340,9 @@ struct HostMotion {
                 if(previous*delta>0 && std::abs(previous)<std::abs(displacement))
                     displacement=previous;
             }
+            previousIntervalMs=fastSample?elapsed:0;
+            previousStep=fastSample?step:0;
             repeated=false;
-            previousStep=rendering && step*delta<0 && elapsed>0 && elapsed<leadMs?step:0;
             // Keep native subpixel samples for velocity, but redraw the
             // glass only when its edge moves to another device pixel.
             if(rendering)displacement=std::round(displacement*dpi)/dpi;
