@@ -8,6 +8,75 @@ with tempfile.TemporaryDirectory() as tmp:
     out=file.with_suffix('.exe')
     file.write_text('#include <algorithm>\n#include <functional>\n#include <vector>\n#include <cmath>\n#include <cassert>\n#include <cstdio>\n'+func+r"""
 int main(){
+    // A 24 DIP icon at 145% should lift about 4 DIP. Both neighbours
+    // spread within their own buttons, with zero motion outside the radius.
+    auto hover=[](double delta,double radius=80.,double cap=1.45,bool plates=false){
+        IconTarget target;
+        target.hover(delta,radius,500,44,24,cap,plates);
+        return target;
+    };
+    for(double sign:{-1.,1.}){
+        const auto side=hover(44*sign);
+        assert(side.scale>1.25 && side.scale<1.32 && -sign*side.shift>=3 && -sign*side.shift<=5);
+        assert(hover(0).shift==0 && hover(0).scale==1.45);
+        assert(hover(80*sign).scale==1 && hover(80*sign).shift==0);
+        assert(hover(44*sign,80,1).shift==0 && hover(44*sign,80,1.25,true).shift==0);
+    }
+    const double pivot=IconTarget::pivotY(24,false);
+    assert((pivot-12)*.45>3.5 && 12-pivot*.5>=2 && IconTarget::pivotY(24,true)==12);
+    for(double r:{40.,80.,96.,220.})for(double cap:{1.,1.01,1.3,1.45,1.50}){
+        double last=cap;
+        for(double d=0;d<=r;d+=.25){
+            auto t=hover(d,r,cap);
+            assert(t.scale<=last+1e-10 && t.scale>=1 && t.shift<=0);
+            assert(12*t.scale-t.shift<=21+1e-9);
+            last=t.scale;
+        }
+    }
+    // Tray compression retains the old pivot and joins the lift at 1x.
+    for(double scale:{1./6,.8,.99999,1.,1.00001,1.5}){
+        double dy=(1-scale)*(IconTarget::pivotY(24,false,scale)-12);
+        if(scale<1)assert(std::abs(dy-3.36*(1-scale))<1e-8);
+        if(std::abs(scale-1)<.0001)assert(std::abs(dy)<.001);
+    }
+    // Reach 90% in 80 ms, reverse at full speed, settle exactly.
+    for(double dt:{.004,.008,.016,.032}){
+        double z=1,x=0,v=0,vx=0;
+        for(double t=0;t<.08;t+=dt)hover(0).step(24,z,x,v,vx,std::min(dt,.08-t));
+        assert(z>=1.405 && z<=1.45);
+        for(int i=0;i<120;++i){
+            auto target=hover(72*std::sin(i*dt*19));
+            target.avoidTray(44,44,44,24);
+            target.step(24,z,x,v,vx,dt);
+            assert(z>=1 && z<=1.45+1e-8 && std::abs(x)+12*z<=20+1e-8);
+        }
+        for(double t=0;t<.33;t+=dt){
+            IconTarget{}.step(24,z,x,v,vx,dt);
+            assert(z>=1 && z<=1.45+1e-8);
+        }
+        assert(z==1 && !x && !v && !vx);
+    }
+    // Exercise the production curve and separation together, including
+    // a reversal while the trailing icon passes into the tray.
+    for(double dt:{.004,.008,.016,.032}){
+        double z=1,x=0,v=0,vx=0,b=1,y=0,w=0,vy=0;
+        for(int i=0;i<240;++i){
+            const double distance=i<150?33+11*std::cos(i*.18):44;
+            const double overlap=i<150?7*(1-std::cos(i*.23)):0;
+            const double pointer=24+62*std::sin(i*.32);
+            auto left=i<150?hover(pointer):IconTarget{};
+            auto right=i<150?hover(pointer-distance):IconTarget{};
+            right.avoidTray(44,44-overlap,44,24);
+            std::vector<IconSlot> pair{{nullptr,&z,0,24,left,0,z,x},{nullptr,&b,distance,24,right,0,b,y}};
+            separateIcons(pair);
+            pair[0].goal.step(24,z,x,v,vx,dt);
+            pair[1].goal.step(24,b,y,w,vy,dt);
+            assert(12*b+y<=20-overlap+1e-8);
+            const double nativeGap=distance+right.restCenter(24)-24;
+            assert(distance+y-x-12*(b+z)>=std::min(0.,nativeGap)-1e-8);
+        }
+        assert(z==1 && b==1 && !x && !y && !v && !vx && !w && !vy);
+    }
     // The pink and cyan buttons briefly sit only 21.57 DIP apart on launch.
     // A returning spring can be much larger than its new goal.
     for(double dt:{.008,.016,.032,.12}){
@@ -27,12 +96,8 @@ int main(){
             left=icons[0].goal;
             right=icons[1].goal;
             assert((left.scale+right.scale)*12+left.shift-right.shift<=std::max(distance,24.)+1e-8);
-            smoothMotion(a,va,left.scale,dt,34.,.0008);
-            smoothMotion(b,vb,right.scale,dt,34.,.0008);
-            smoothMotion(x,vx,left.shift,dt,29.,.015);
-            smoothMotion(y,vy,right.shift,dt,29.,.015);
-            left.constrain(24,a,x,va,vx);
-            right.constrain(24,b,y,vb,vy);
+            left.step(24,a,x,va,vx,dt);
+            right.step(24,b,y,vb,vy,dt);
             assert((a+b)*12+x-y<=std::max(distance,24.)+1e-8);
             assert(a>=1 && b>=1);
         }

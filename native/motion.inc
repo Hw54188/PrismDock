@@ -41,11 +41,31 @@ struct IconTarget {
     static double wave(double delta,double radius,double trayDistance,double padding){
         const double t=std::abs(delta)/radius;
         if(t>=1 || trayDistance<=0)return 0;
-        const double influence=(1-t)*(1-t)*(1+2*t);
+        // Broad shoulders keep the neighbours involved. The value and
+        // slope still reach zero at the configured radius.
+        const double t2=t*t;
+        const double influence=(1-t2)*(1-t2)*(1+t2);
         // Fade the entire wave across the button's outer padding.
         if(trayDistance>=padding)return influence;
         const double u=trayDistance/padding;
         return influence*u*u*(3-2*u);
+    }
+    static double pivotY(double height,bool plates,double zoom=1){
+        // Lift with the scale itself, without a separate Y animation.
+        if(plates)return height*.5;
+        return height*(zoom<1?.64:5./6.);
+    }
+    void hover(double delta,double radius,double trayDistance,double boxWidth,double width,double cap,bool plates){
+        const double weight=wave(delta,radius,trayDistance,(boxWidth-width)*.5);
+        const double growth=std::max(0.,cap-1)*weight;
+        scale=1+growth;
+        if(plates || !growth)return;
+        // Couple the push to the actual enlargement. Ease into the outer
+        // limit so the adjacent icons don't snap when the pointer reverses.
+        const double d=std::clamp(delta/(1.5*boxWidth),-1.,1.);
+        const double push=.7*width*growth*d*(1.5-.5*d*d);
+        const double room=std::max(0.,(boxWidth-width*scale)*.5-1);
+        shift=-std::clamp(push,-room,room);
     }
     double safeShift(double width,double zoom,double dx) const {
         const double slack=std::max(0.,slotWidth-zoom*width)*.5;
@@ -88,6 +108,18 @@ struct IconTarget {
         if(zoom>available){zoom=available;zoomSpeed=0;}
         const double safe=safeShift(width,zoom,dx);
         if(dx!=safe){dx=safe;speed=0;}
+    }
+    void step(double width,double& zoom,double& dx,double& zoomSpeed,double& speed,double dt) const {
+        // Keep velocity through reversals. Follow the pointer more tightly
+        // than the final return to rest. Preserve the tray recovery timing.
+        double omega=31.;
+        if(scale<1 || zoom<1)omega=scale>zoom?34.:29.;
+        else if(scale>zoom)omega=58.;
+        else if(scale>1)omega=44.;
+        // Stop updating subpixel tails once both position and speed settle.
+        smoothMotion(zoom,zoomSpeed,scale,dt,omega,.03/width);
+        smoothMotion(dx,speed,shift,dt,omega,.03);
+        constrain(width,zoom,dx,zoomSpeed,speed);
     }
 };
 struct IconSlot {
@@ -1049,16 +1081,16 @@ bool animate(Node& n,F const& e,const IconTarget& goal,FrameTime now,double widt
     const double target=goal.scale,shift=goal.shift;
     if(!n.transform && target>=1 && target<=1.001 && std::abs(shift)<.05 &&
        (!goal.slotWidth || goal.safeShift(width,1,0)==0))return false;
-    if(!ownTransform(n,e,width/2,height*(plates?.5:.64)))return false;
+    if(!ownTransform(n,e,width/2,IconTarget::pivotY(height,plates)))return false;
     double dt=std::chrono::duration<double>(now-n.stamp).count();
     if(dt>.09)dt=.016;
     n.stamp=now;
-    double omega=target>n.scale?34.:29.;
-    smoothMotion(n.scale,n.zoomSpeed,target,dt,omega,.0008);
-    smoothMotion(n.offset,n.offsetSpeed,shift,dt,omega,.015);
-    goal.constrain(width,n.scale,n.offset,n.zoomSpeed,n.offsetSpeed);
+    goal.step(width,n.scale,n.offset,n.zoomSpeed,n.offsetSpeed,dt);
     if(n.scale==1 && n.offset==0 && target==1 && shift==0){n.release();return false;}
     if(n.scale!=n.writtenScale){
+        // Preserve the original exit path when the tray squeezes an icon.
+        if(!plates && (n.scale<1)!=(n.writtenScale<1))
+            n.transform.CenterY(IconTarget::pivotY(height,plates,n.scale));
         n.transform.ScaleX(n.scale);n.transform.ScaleY(n.scale);
         n.writtenScale=n.scale;
     }
@@ -1416,11 +1448,9 @@ void tick(HWND h) noexcept {
                     if(magnify && IconTarget::canHover(n.exiting,trayKnown,sameTray,box.X,trayLeft)){
                         double delta=pointerX-(box.X+box.Width/2);
                         double trayDistance=sameTray?trayLeft-pointerX:std::numeric_limits<double>::infinity();
-                        double wave=IconTarget::wave(delta,radius,trayDistance,(box.Width-width)*.5);
                         double cap=std::min({peak*.01,(box.Height-12.)/height,(box.Width-2.)/width});
                         if(plates)cap=std::min(cap,30./std::max(width,height));
-                        goal.scale+=std::max(0.,cap-1)*wave;
-                        if(!plates)goal.shift=-std::clamp(delta/box.Width,-1.,1.)*wave*2.;
+                        goal.hover(delta,radius,trayDistance,box.Width,width,cap,plates);
                     }
                     if(sameTray)goal.avoidTray(box.X+box.Width,trayLeft,box.Width,width);
                 }
