@@ -2,7 +2,11 @@
 
 **English** | [Chinese](README.zh-CN.md)
 
-Prism Dock is a single [Windhawk](https://windhawk.net/) mod that brings prism-style glass to the Windows 11 taskbar, Start menu, and Quick Settings. Each surface can be toggled independently, and Windows keeps its native buttons, menus, and click targets. Right-click the empty taskbar space on either side of the centered glass to open the native menu with Task Manager and Taskbar settings.
+Prism Dock brings glass effects to the Windows 11 taskbar, Start menu, and Quick Settings in one [Windhawk](https://windhawk.net/) mod. Toggle each surface independently. No separate styling or animation mods are required.
+
+**Prism Dock’s own layout, motion, and glass refraction code** adapts to the Windows shell. As you open apps or move tray icons, the left edge of the glass follows Start and the right edge follows the notification area. Hovered icons share the space between neighboring buttons and ease back to their normal size near the tray.
+
+Windows retains its native buttons, menus, and click targets. Right-click the empty taskbar space on either side of the centered glass to open the system menu with Task Manager and Taskbar settings.
 
 > [!IMPORTANT]
 > **Compatibility:** Prism Dock 0.6.11 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
@@ -64,7 +68,11 @@ python native/checks/timer_benchmark.py
 
 `timer_benchmark.py` simulates 250 Hz mouse movement for up to 120 ms in a message-only window and measures time to the first `WM_TIMER`. Pass a trusted older `motion.inc` path to compare versions. Each version runs 51 trials without moving the desktop pointer. Results depend on system scheduling and do not measure frame rate or on-screen latency.
 
-Changing hover animation, magnification or radius updates the existing taskbar in place. After a click, the Dock tracks native button and tray positions until they settle for several frames, for up to one second. Magnification fades as the pointer reaches the system tray. During a resize, adjacent icons share the available gap while enlarging and returning to rest. The tray boundary is checked as soon as the bar changes width. With animation enabled, the left edge of the centered glass follows the Start button during app changes. Its right edge stays aligned with the tray. The glass follows the Start button even when the tray briefly reverses direction as several apps open or close. When you move an icon into or out of the hidden icons menu, the glass waits for the native Start button to slide. During fast transitions, the Dock averages two consecutive frame intervals to reduce small shifts in the gap beside Start. Native buttons can still briefly touch during rearrangement. Windows can still resize the bar when apps or tray contents change.
+### How motion follows Windows
+
+- Animation, magnification, and radius changes apply in place. After a click, the Dock tracks buttons and the tray until their positions stabilize for several frames, for up to one second.
+- Windows resizes the bar as apps and tray contents change. With animation enabled, the glass waits for Start to move. The Dock averages consecutive short frame intervals of similar length to reduce shifts in the gap beside Start.
+- Opening or closing multiple windows in quick succession can briefly bring native buttons into contact or change the width of the Start area by a few pixels.
 
 The Windhawk entry points and per-process update logic live in [mod.inc](native/mod.inc); [config.inc](native/config.inc) defines which settings each host reads. The taskbar combines [layout](native/style.inc), [animation](native/motion.inc), and [refraction](native/lens.inc). [Quick Settings](native/quick-settings.inc) handles panel positioning, while the [Start menu](native/start/start.inc) uses its own [lens algorithm](native/start/lens.inc).
 
