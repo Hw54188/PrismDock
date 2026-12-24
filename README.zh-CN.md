@@ -4,7 +4,7 @@
 
 Prism Dock 是为 Windows 11 开发的 [Windhawk](https://windhawk.net/) Mod。一个 Mod 就能为任务栏、开始菜单和快速设置加上玻璃效果，三个区域可以独立开关，无需另外安装样式或动画 Mod。
 
-**自研的 Dock 布局、动画与玻璃折射**会随系统界面一起变化。打开应用或拖动托盘图标时，玻璃左缘跟随「开始」按钮，右缘贴合通知区域。鼠标滑过时，应用图标根据相邻按钮的可用空间放大，靠近托盘时逐渐回落。
+打开应用或拖动托盘图标时，玻璃左缘跟随「开始」按钮，右缘贴合通知区域。鼠标滑过时，应用图标根据相邻按钮的可用空间放大，靠近托盘时逐渐回落。
 
 Windows 保留原生按钮、菜单和点击区域。右键单击居中玻璃两侧的任务栏空白处，仍能打开含「任务管理器」和「任务栏设置」的系统菜单。
 
@@ -41,7 +41,7 @@ Mod 内置的「详情」页也采用中英双语并排排版，包含功能亮�
 
 ## 开发
 
-生成的单文件 [native/prism-dock.wh.cpp](native/prism-dock.wh.cpp) 可直接用于安装。开发时请修改 `.inc` 源文件和[设置定义](native/settings.py)，再重新生成单文件。不要手动编辑生成文件：[native/build.py](native/build.py) 会覆盖它，并在生成时校验两份固定上游源码的 SHA-256。
+生成的单文件 [native/prism-dock.wh.cpp](native/prism-dock.wh.cpp) 可直接用于安装。开发时请修改 `.inc` 源文件和[设置定义](native/settings.py)，再重新生成单文件。不要手动编辑生成文件：[native/build.py](native/build.py) 会覆盖它，并校验构建输入的 SHA-256。
 
 在 Windows 上使用 Python 3.9+：
 
@@ -78,10 +78,6 @@ python native/checks/timer_benchmark.py
 
 Windhawk 入口和按进程更新逻辑位于 [mod.inc](native/mod.inc)，[config.inc](native/config.inc) 定义各宿主读取哪些设置。任务栏由[布局](native/style.inc)、[动画](native/motion.inc) 和[折射](native/lens.inc) 组成。[快速设置](native/quick-settings.inc) 负责面板定位，[开始菜单](native/start/start.inc) 使用[独立折射算法](native/start/lens.inc)。
 
-## 许可与来源
+## 许可
 
-按 [GNU GPL v3.0](LICENSE) 发布，标识为 `GPL-3.0-only`。Prism Dock 0.6.11（2026-12-23）修改了原有的窗口接入、XAML 样式和画刷逻辑，加入 Dock 布局、悬停动画、玻璃折射、快速设置定位、统一设置，以及英文与简体中文本地化。
-
-- m417z 的 [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) 和 [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler) 提供上游基础，仓库保留两份固定版本的源码与原始署名。
-- XAML 观察与画刷实现源自 [TranslucentTB ExplorerTAP](https://github.com/TranslucentTB/TranslucentTB/tree/release/ExplorerTAP)。
-- 布局参考 [Windows 11 Taskbar Styling Guide](https://github.com/ramensoftware/windows-11-taskbar-styling-guide)，悬停交互参考 Ph0en1x-dev 的 Taskbar Dock Animation。
+Prism Dock 按 [GNU GPL v3.0](LICENSE) 发布，标识为 `GPL-3.0-only`。参见 [NOTICE](NOTICE.md)。

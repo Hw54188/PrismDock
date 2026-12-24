@@ -4,7 +4,7 @@
 
 Prism Dock brings glass effects to the Windows 11 taskbar, Start menu, and Quick Settings in one [Windhawk](https://windhawk.net/) mod. Toggle each surface independently. No separate styling or animation mods are required.
 
-**Prism Dock’s own layout, motion, and glass refraction code** adapts to the Windows shell. As you open apps or move tray icons, the left edge of the glass follows Start and the right edge follows the notification area. Hovered icons share the space between neighboring buttons and ease back to their normal size near the tray.
+As you open apps or move tray icons, the left edge of the glass follows Start and the right edge follows the notification area. Hovered icons share the space between neighboring buttons and ease back to their normal size near the tray.
 
 Windows retains its native buttons, menus, and click targets. Right-click the empty taskbar space on either side of the centered glass to open the system menu with Task Manager and Taskbar settings.
 
@@ -39,7 +39,7 @@ For crisper glass edges, set **Edge dispersion** to 0 first. To keep only ordina
 
 ## Development
 
-The generated single-file mod, [native/prism-dock.wh.cpp](native/prism-dock.wh.cpp), is all you need to install Prism Dock. For development, edit the `.inc` source files and the [settings definitions](native/settings.py), then regenerate the single file. Do not edit the generated file by hand: [native/build.py](native/build.py) overwrites it and verifies the SHA-256 hashes of both pinned upstream sources.
+The generated single-file mod, [native/prism-dock.wh.cpp](native/prism-dock.wh.cpp), is all you need to install Prism Dock. For development, edit the `.inc` source files and the [settings definitions](native/settings.py), then regenerate the single file. Do not edit the generated file by hand: [native/build.py](native/build.py) overwrites it and verifies the SHA-256 hashes of the pinned build inputs.
 
 On Windows with Python 3.9+:
 
@@ -76,10 +76,6 @@ python native/checks/timer_benchmark.py
 
 The Windhawk entry points and per-process update logic live in [mod.inc](native/mod.inc); [config.inc](native/config.inc) defines which settings each host reads. The taskbar combines [layout](native/style.inc), [animation](native/motion.inc), and [refraction](native/lens.inc). [Quick Settings](native/quick-settings.inc) handles panel positioning, while the [Start menu](native/start/start.inc) uses its own [lens algorithm](native/start/lens.inc).
 
-## License and credits
+## License
 
-Prism Dock is released under the [GNU GPL v3.0](LICENSE), identified as `GPL-3.0-only`. Prism Dock 0.6.11 (2026-12-23) modifies the original window integration, XAML styling, and brush logic, and adds Dock layout, hover animation, glass refraction, Quick Settings positioning, unified settings, and English and Simplified Chinese localization.
-
-- m417z's [Windows 11 Taskbar Styler 1.11.2](https://windhawk.net/mods/windows-11-taskbar-styler) and [Windows 11 Start Menu Styler 1.8](https://windhawk.net/mods/windows-11-start-menu-styler) provide the upstream foundation. This repository retains pinned copies of both versions and their original attribution.
-- XAML observation and brush implementation are derived from [TranslucentTB ExplorerTAP](https://github.com/TranslucentTB/TranslucentTB/tree/release/ExplorerTAP).
-- Layout is informed by the [Windows 11 Taskbar Styling Guide](https://github.com/ramensoftware/windows-11-taskbar-styling-guide), and hover interaction is inspired by Ph0en1x-dev's Taskbar Dock Animation.
+Prism Dock is licensed under the [GNU GPL v3.0](LICENSE) (`GPL-3.0-only`). See [NOTICE](NOTICE.md).
