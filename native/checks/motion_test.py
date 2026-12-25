@@ -56,6 +56,32 @@ int main(){
         }
         assert(z==1 && !x && !v && !vx);
     }
+    // A moving crest and its outgoing neighbour should trade places in
+    // one response. During a real exit the return is deliberately softer.
+    for(double dt:{.004,.008,.016,.032}){
+        double a=1,b=1.45,x=0,y=0,va=0,vb=0,vx=0,vy=0;
+        for(double t=0;t<.048;t+=dt){
+            const double h=std::min(dt,.048-t);
+            hover(0).step(24,a,x,va,vx,h);
+            hover(90).step(24,b,y,vb,vy,h);
+            assert(std::abs(a+b-2.45)<.001);
+        }
+        assert(a>1.405 && b<1.045);
+        b=1.45;vb=0;
+        for(double t=0;t<.048;t+=dt)
+            IconTarget{}.step(24,b,y,vb,vy,std::min(dt,.048-t));
+        assert(b>1.15 && b<1.3);
+    }
+    // Interrupt a rapid sweep in either direction at different velocities.
+    for(double dt:{.004,.008,.016,.032})for(int stop=1;stop<=32;++stop){
+        double z=1,x=0,v=0,vx=0;
+        for(int i=0;i<stop+100;++i){
+            const auto target=i<stop?hover(96*std::cos(i*dt*19.)):IconTarget{};
+            target.step(24,z,x,v,vx,dt);
+            assert(z>=1 && z<=1.45+1e-9 && std::abs(x)+12*z<=21+1e-8);
+        }
+        assert(z==1 && !x && !v && !vx);
+    }
     // Exercise the production curve and separation together, including
     // a reversal while the trailing icon passes into the tray.
     for(double dt:{.004,.008,.016,.032}){

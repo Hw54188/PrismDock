@@ -35,6 +35,7 @@ inline double taskbarX(long screenX,long origin,double dpi){
 struct IconTarget {
     static constexpr double clearance=2.; // DIP on each side of the image.
     double scale=1, shift=0, slotWidth=0, slotCenter=0;
+    bool following=false;
     static bool canHover(bool exiting,bool trayKnown,bool sameRoot,double x,double trayLeft){
         return !exiting && (!trayKnown || (sameRoot && x<trayLeft));
     }
@@ -44,7 +45,7 @@ struct IconTarget {
         // Broad shoulders keep the neighbours involved. The value and
         // slope still reach zero at the configured radius.
         const double t2=t*t;
-        const double influence=(1-t2)*(1-t2)*(1+t2);
+        const double influence=(1-t2)*(1-t2)*(1+.75*t2);
         // Fade the entire wave across the button's outer padding.
         if(trayDistance>=padding)return influence;
         const double u=trayDistance/padding;
@@ -56,6 +57,9 @@ struct IconTarget {
         return height*(zoom<1?.64:5./6.);
     }
     void hover(double delta,double radius,double trayDistance,double boxWidth,double width,double cap,bool plates){
+        // A button left behind by the wave is still following the pointer.
+        // Only leaving the app area should start the softer release.
+        following=true;
         const double weight=wave(delta,radius,trayDistance,(boxWidth-width)*.5);
         const double growth=std::max(0.,cap-1)*weight;
         scale=1+growth;
@@ -63,7 +67,7 @@ struct IconTarget {
         // Couple the push to the actual enlargement. Ease into the outer
         // limit so the adjacent icons don't snap when the pointer reverses.
         const double d=std::clamp(delta/(1.5*boxWidth),-1.,1.);
-        const double push=.7*width*growth*d*(1.5-.5*d*d);
+        const double push=.75*width*growth*d*(1.5-.5*d*d);
         const double room=std::max(0.,(boxWidth-width*scale)*.5-1);
         shift=-std::clamp(push,-room,room);
     }
@@ -110,15 +114,22 @@ struct IconTarget {
         if(dx!=safe){dx=safe;speed=0;}
     }
     void step(double width,double& zoom,double& dx,double& zoomSpeed,double& speed,double dt) const {
-        // Keep velocity through reversals. Follow the pointer more tightly
-        // than the final return to rest. Preserve the tray recovery timing.
-        double omega=31.;
-        if(scale<1 || zoom<1)omega=scale>zoom?34.:29.;
-        else if(scale>zoom)omega=58.;
-        else if(scale>1)omega=44.;
-        // Stop updating subpixel tails once both position and speed settle.
-        smoothMotion(zoom,zoomSpeed,scale,dt,omega,.03/width);
-        smoothMotion(dx,speed,shift,dt,omega,.03);
+        // Drive the crest and both flanks at the same rate. Otherwise the
+        // trailing icons stay magnified well after the pointer has passed.
+        constexpr double follow=92.,release=35.;
+        double omega=follow;
+        const bool squeezed=scale<1 || zoom<1;
+        if(squeezed)omega=scale>zoom?34.:29.;
+        else if(!following && scale==1){
+            omega=release;
+            // A critically damped return stays above rest if
+            // v + omega * (zoom - 1) >= 0. Keep the incoming velocity.
+            if(zoomSpeed>0)omega=follow;
+            else if(zoom>1)omega=std::max(release,-zoomSpeed/(zoom-1));
+        }
+        const double settle=squeezed?.03:.06;
+        smoothMotion(zoom,zoomSpeed,scale,dt,omega,settle/width);
+        smoothMotion(dx,speed,shift,dt,omega,settle);
         constrain(width,zoom,dx,zoomSpeed,speed);
     }
 };

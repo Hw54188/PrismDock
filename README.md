@@ -4,12 +4,12 @@
 
 Prism Dock brings glass effects to the Windows 11 taskbar, Start menu, and Quick Settings in one [Windhawk](https://windhawk.net/) mod. Toggle each surface independently. No separate styling or animation mods are required.
 
-As you open apps or move tray icons, the left edge of the glass follows Start and the right edge follows the notification area. As the pointer moves, the nearest icon lifts and its neighbors move aside within their buttons. The icons ease back into place when the pointer leaves or enters the tray. With button backgrounds enabled, icons enlarge in place.
+As you open apps or move tray icons, the left edge of the glass follows Start and the right edge follows the notification area. As the pointer moves, the nearest icon lifts and its neighbors move aside within their buttons. During a fast sweep, icons on both sides respond at the same rate. They settle more gently when the pointer leaves or enters the tray. With button backgrounds enabled, icons enlarge in place.
 
 Windows retains its native buttons, menus, and click targets. Right-click the empty taskbar space on either side of the centered glass to open the system menu with Task Manager and Taskbar settings.
 
 > [!IMPORTANT]
-> **Compatibility:** Prism Dock 0.6.13 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
+> **Compatibility:** Prism Dock 0.6.14 only initializes on Windows 11 x64, OS build 26300. Press `Win + R`, run `winver`, and check the OS build before installing. The current layout is tuned for a centered horizontal taskbar along the bottom of the screen; multi-monitor setups and other DPI or scaling settings have not been fully tested.
 
 [Full source](native/prism-dock.wh.cpp) · [Download current single-file source](https://raw.githubusercontent.com/Hw54188/PrismDock/main/native/prism-dock.wh.cpp) · [Report an issue](https://github.com/Hw54188/PrismDock/issues)
 
